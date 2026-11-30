@@ -178,6 +178,17 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(out.count("<script"), 2)
         self.assertEqual(out.count("</script>"), 2)
 
+    def test_intro(self):
+        for intro in ("为什么有这张页：`决7` 要你**今天**定", ["上下文一", "为什么有这张页：`决7` 要你**今天**定"]):
+            out = build.render(page(intro=intro)).split("</style>")[1]
+            self.assertIn("<code>决7</code> 要你<b>今天</b>定", out)
+            self.assertLess(out.index('class="intro"'), out.index('class="toc"'))
+            self.assertLess(out.index("<h1>"), out.index('class="intro"'))
+        self.assertNotIn('class="intro"', build.render(page()).split("</style>")[1])
+        for bad in ([], [""], 3):
+            self.assertIn("页面 字段 intro：应该是一段文字，或短句的列表", errors(page(intro=bad)))
+        self.assertIn("页面 字段 intro 第 1 个：疑似", errors(page(intro=["pass" + "word=abc123"])))
+
     def test_placeholder_in_data(self):
         self.assertIn("@@CSS@@", build.render(page(decision(what="@@CSS@@"))))
 

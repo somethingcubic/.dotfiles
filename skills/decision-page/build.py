@@ -24,7 +24,7 @@ PRESELECT_OK = {"reversible"}
 IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp", ".svg": "svg+xml"}
 
 # 字段名 → 是否必填
-PAGE_FIELDS = {"id": 1, "code": 1, "title": 1, "session": 1, "generated_at": 0,
+PAGE_FIELDS = {"id": 1, "code": 1, "title": 1, "session": 1, "generated_at": 0, "intro": 0,
                "decisions": 1, "actions": 0, "notices": 0}
 DECISION_FIELDS = {"no": 1, "title": 1, "group": 0, "deadline": 0, "what": 1, "now": 1, "controls": 1, "blocks": 0,
                    "draft": 0, "reason": 1, "if_skip": 0, "excludes": 0, "links": 0}
@@ -47,7 +47,7 @@ BLOCK_TITLES = {"compare": "逐项对比", "diff": "改前 / 改后", "bars": "�
                 "flow": "步骤对比", "html": "示意", "image": "截图"}
 # 这些字段不是一段文字，各自单独校验
 STRUCTURED = {"decisions", "actions", "notices", "controls", "options", "blocks", "links", "rows", "flows", "values",
-              "preselect", "now", "recommend", "facts"}
+              "preselect", "now", "intro", "recommend", "facts"}
 
 SECRET_PATTERNS = [
     (r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}", "sk- 开头的密钥"),
@@ -214,12 +214,16 @@ def check_control(ctl, where, base_dir, errs):
         check_block(block, len(options), f"{where} 字段 blocks 第 {i} 个", base_dir, errs)
 
 
+def check_text_or_list(obj, key, where, errs):
+    val = obj.get(key)
+    if val is not None and not isinstance(val, str) and not (isinstance(val, list) and val and all(map(is_text, val))):
+        errs.append(f"{where} 字段 {key}：应该是一段文字，或短句的列表")
+
+
 def check_decision(item, where, base_dir, errs):
     if not check_fields(item, DECISION_FIELDS, where, errs):
         return
-    now = item.get("now")
-    if now is not None and not isinstance(now, str) and not (isinstance(now, list) and now and all(map(is_text, now))):
-        errs.append(f"{where} 字段 now：应该是一段文字，或短句的列表")
+    check_text_or_list(item, "now", where, errs)
     controls = as_list(item, "controls", where, errs, 1)
     names = []
     for i, ctl in enumerate(controls, 1):
@@ -263,6 +267,7 @@ def validate(data, base_dir="."):
     errs = []
     if not check_fields(data, PAGE_FIELDS, "页面", errs):
         raise DataError(errs)
+    check_text_or_list(data, "intro", "页面", errs)
     scan({k: v for k, v in data.items() if k not in ("decisions", "actions", "notices")}, "页面", errs)
     seen = {}
     for key, label, spec in (("decisions", "要选的", DECISION_FIELDS), ("actions", "要动手的", ACTION_FIELDS),
@@ -565,6 +570,14 @@ def render_control(ctl, ci, base_dir):
             f'{render_blocks(ctl.get("blocks"), ctl, base_dir, True)}</div>')
 
 
+def intro_html(intro):
+    if not intro:
+        return ""
+    if isinstance(intro, str):
+        return f'<div class="intro"><p>{inline(intro)}</p></div>'
+    return '<div class="intro"><ul>' + "".join(f"<li>{inline(t)}</li>" for t in intro) + "</ul></div>"
+
+
 def render_decision(item, idx, base_dir):
     controls = item["controls"]
     due = f'<span class="tag due">期限 {inline(item["deadline"])}</span>' if item.get("deadline") else ""
@@ -661,6 +674,7 @@ def render(data, base_dir="."):
                   for i, a in enumerate(actions))
     note = "".join(render_plain(n, i, "n", (("text", "内容"),)) for i, n in enumerate(notices))
     values = {
+        "INTRO": intro_html(data.get("intro")),
         "TITLE": inline(data["title"]), "TITLE_TEXT": esc(plain(data["title"])),
         "CODE": esc(data["code"]), "SESSION": inline(data["session"]), "TIME": esc(generated),
         "N": str(len(decisions)), "M": str(len(actions)), "K": str(len(notices)),
@@ -844,6 +858,8 @@ code{font:.9em ui-monospace,Menlo,monospace;background:var(--soft);padding:1px 5
 a{color:var(--acc)}
 em{font-style:normal}
 .meta{color:var(--mut);font-size:13px;margin-top:2px}
+.intro{margin-top:8px;max-width:900px;font-size:14px}
+.intro ul{padding-left:18px}
 .sum{display:flex;flex-wrap:wrap;gap:4px 28px;margin:8px 0 10px;font-size:16px}
 .sum b{font-size:23px;margin:0 4px;font-variant-numeric:tabular-nums}
 .sum .go b{color:var(--acc)}
@@ -981,6 +997,7 @@ PAGE = """<!doctype html>
 <meta name="referrer" content="no-referrer"><title>@@TITLE_TEXT@@</title><style>@@CSS@@</style></head><body><main>
 <h1>@@TITLE@@</h1>
 <p class="meta">@@CODE@@ · 来自会话「@@SESSION@@」 · 生成于 @@TIME@@</p>
+@@INTRO@@
 <p class="sum"><span class="go">要你选<b>@@N@@</b>件</span><span>要你动手<b>@@M@@</b>件</span><span>只是告知<b>@@K@@</b>件</span></p>
 <nav>@@TOC@@</nav>
 <h2>要你选的 @@N@@ 件</h2>

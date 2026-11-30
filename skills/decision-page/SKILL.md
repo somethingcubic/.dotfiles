@@ -17,7 +17,7 @@ python3 ~/.dotfiles/skills/decision-page/build.py data.json -o page.html
 
 | 对象 | 字段 |
 |---|---|
-| 页面 | `id`*（每张页不同，选择按它存在浏览器里）、`code`*（编号，写在答复第一行）、`title`*、`session`*（来自哪个会话）、`generated_at`、`decisions`*、`actions`、`notices` |
+| 页面 | `id`*（每张页不同，选择按它存在浏览器里）、`code`*（编号，写在答复第一行）、`title`*、`session`*（来自哪个会话）、`generated_at`、`intro`（一段话或短句列表，写为什么有这张页、上下文，显示在标题下）、`decisions`*、`actions`、`notices` |
 | decisions 每件 | `no`*（文字或数字，全页不重复）、`title`*、`group`（分组标题，同组的挨着写）、`deadline`、`what`*、`now`*（一句或短句的列表）、`controls`*、`blocks`、`draft`（消息草稿全文）、`reason`*（建议的理由一句）、`if_skip`（不选会怎样）、`excludes`（选了也不包含什么）、`links` |
 | controls 每组 | `name`*、`type`*（`radio` 单选 / `check` 多选）、`category`*、`options`*（2 个起）、`recommend`*（单选写选项 id；多选写 id 列表，没有建议写 `[]`）、`preselect`、`blocks` |
 | options 每个 | `id`*、`name`*、`do` 做法、`pros` 好处、`cons` 代价、`outcome` 会发生什么、`facts`（自定维度，`{"工期": "半天"}`） |
