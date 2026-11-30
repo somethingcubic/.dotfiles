@@ -77,7 +77,8 @@ python3 ~/.dotfiles/skills/decision-page/build.py --merge -o page.html --title "
 
 - 模块会话不自己出页：把数据写到 `~/tasks/hub/decisions/<编号>.json`（编号里 `:` 换成 `-`），写上 `session_id`，在自己会话回一行「[编号 标题] 有 N 件要你定，已交大总管合进决定页」。
 - 只有一个是非题的，在自己会话里问。
-- 等不及的（标题带「高优：」或有当天期限）自己出页、链接发在自己会话，同时照样写进 `decisions/`，数据加 `"sent_alone": true`；合成页里这份标「已单独发过链接」，仍可选。
+- 汇报页（只有 notices）不交大总管，自己出页、链接发在自己会话。
+- 等不及的（标题带「高优：」或有当天期限）自己出页、链接发在自己会话，同时照样写进 `decisions/`，数据加 `"sent_alone": true`；用户在模块会话里贴回了这张页的答复，模块就把那份数据挪到 `decisions/done/`；还没挪走的，合成页里标「已单独发过链接」，仍可选。
 - 大总管把目录里的文件用 `--merge` 合成一张、上传；收到答复后按块原样转回各份的 `session_id` 会话，转完把文件挪到 `decisions/done/`。
 
 ## 收到答复

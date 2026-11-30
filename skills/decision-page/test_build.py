@@ -356,6 +356,20 @@ class MergeTest(unittest.TestCase):
             build.render_merge([(self.a, HERE), (bad, HERE)], " ")
         self.assertEqual(e.exception.errors, ["合成页：--title 必填", "第 2 份数据（b）：页面 字段 sent_alone：应该是 true 或 false"])
 
+    def test_session_id_required(self):
+        bad = copy.deepcopy(self.b)
+        del bad["session_id"]
+        with self.assertRaises(build.DataError) as e:
+            build.render_merge([(self.a, HERE), (bad, HERE)], "合成", ["a.json", "b.json"])
+        self.assertEqual(e.exception.errors, ["b.json：合成时 session_id 必填，大总管按它把答复转回会话"])
+
+    def test_report_rejected(self):
+        report = page(id="r", code="查-1", title="结论", session_id="local_r", decisions=[],
+                      notices=[{"no": 1, "title": "根因", "text": "x"}])
+        with self.assertRaises(build.DataError) as e:
+            build.render_merge([(report, HERE), (self.b, HERE)], "合成")
+        self.assertEqual(e.exception.errors, ["第 1 份数据（r）：只有 notices，是汇报页，不交大总管合成，自己出页、链接发在自己会话"])
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []

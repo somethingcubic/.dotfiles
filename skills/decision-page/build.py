@@ -659,8 +659,8 @@ def render(data, base_dir="."):
     return render_sources([(data, base_dir)])
 
 
-def render_merge(sources, title):
-    """合成页：sources 是 [(数据, 数据所在目录), ...]，每份一个分组，答复按份分块。"""
+def render_merge(sources, title, names=None):
+    """合成页：sources 是 [(数据, 数据所在目录), ...]，每份一个分组，答复按份分块。names 是各份的文件名，报错时用。"""
     if not sources:
         raise DataError(["合成页至少要一份数据"])
     errs = []
@@ -669,11 +669,16 @@ def render_merge(sources, title):
     else:
         scan_text(title, "合成页 --title", errs)
     for i, (data, base_dir) in enumerate(sources, 1):
+        label = names[i - 1] if names else f"第 {i} 份数据（{data.get('id') if isinstance(data, dict) else None}）"
         try:
             validate(data, base_dir)
         except DataError as e:
-            name = data.get("id") if isinstance(data, dict) else None
-            errs += [f"第 {i} 份数据（{name}）：{x}" for x in e.errors]
+            errs += [f"{label}：{x}" for x in e.errors]
+            continue
+        if not is_text(data.get("session_id")):
+            errs.append(f"{label}：合成时 session_id 必填，大总管按它把答复转回会话")
+        if not data.get("decisions") and not data.get("actions"):
+            errs.append(f"{label}：只有 notices，是汇报页，不交大总管合成，自己出页、链接发在自己会话")
     if errs:
         raise DataError(errs)
     return render_sources(sources, title)
@@ -1108,7 +1113,7 @@ def main(argv=None):
         for path in args.data:
             with open(path, encoding="utf-8") as f:
                 sources.append((json.load(f), os.path.dirname(os.path.abspath(path))))
-        page = render_merge(sources, args.title) if args.merge else render(*sources[0])
+        page = render_merge(sources, args.title, args.data) if args.merge else render(*sources[0])
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(page)
     except DataError as e:
