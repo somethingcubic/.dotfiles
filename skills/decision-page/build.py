@@ -24,15 +24,15 @@ PRESELECT_OK = {"reversible"}
 IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp", ".svg": "svg+xml"}
 
 # 字段名 → 是否必填
-PAGE_FIELDS = {"id": 1, "code": 1, "title": 1, "session": 1, "generated_at": 0, "intro": 0,
-               "decisions": 1, "actions": 0, "notices": 0}
+PAGE_FIELDS = {"id": 1, "code": 1, "title": 1, "session": 1, "session_id": 0, "sent_alone": 0, "generated_at": 0,
+               "intro": 0, "decisions": 0, "actions": 0, "notices": 0}
 DECISION_FIELDS = {"no": 1, "title": 1, "group": 0, "deadline": 0, "what": 1, "now": 1, "controls": 1, "blocks": 0,
                    "draft": 0, "reason": 1, "if_skip": 0, "excludes": 0, "links": 0}
 CONTROL_FIELDS = {"name": 1, "type": 1, "category": 1, "options": 1, "recommend": 1, "preselect": 0, "blocks": 0}
 OPTION_ROWS = {"do": "做法", "pros": "好处", "cons": "代价", "outcome": "会发生什么"}
 OPTION_FIELDS = {"id": 1, "name": 1, "do": 0, "pros": 0, "cons": 0, "outcome": 0, "facts": 0}
 ACTION_FIELDS = {"no": 1, "title": 1, "do": 1, "where": 1, "deadline": 0, "links": 0}
-NOTICE_FIELDS = {"no": 1, "title": 1, "text": 1, "links": 0}
+NOTICE_FIELDS = {"no": 1, "title": 1, "text": 1, "blocks": 0, "links": 0}
 LINK_FIELDS = {"text": 1, "url": 1}
 BLOCK_FIELDS = {
     "compare": {"type": 1, "title": 0, "rows": 1},
@@ -47,7 +47,7 @@ BLOCK_TITLES = {"compare": "逐项对比", "diff": "改前 / 改后", "bars": "�
                 "flow": "步骤对比", "html": "示意", "image": "截图"}
 # 这些字段不是一段文字，各自单独校验
 STRUCTURED = {"decisions", "actions", "notices", "controls", "options", "blocks", "links", "rows", "flows", "values",
-              "preselect", "now", "intro", "recommend", "facts"}
+              "preselect", "now", "intro", "recommend", "facts", "sent_alone"}
 
 SECRET_PATTERNS = [
     (r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{6,}", "sk- 开头的密钥"),
@@ -132,7 +132,7 @@ def check_block(block, n, where, base_dir, errs):
         errs.append(f"{where} 字段 type：应该是 {'、'.join(BLOCK_FIELDS)} 之一")
         return
     if kind in PER_OPTION and n is None:
-        errs.append(f"{where}：这件有多组选项，{kind} 要写在对应那组 controls 的 blocks 里")
+        errs.append(f"{where}：{kind} 要对应一组选项，写在那一组 controls 的 blocks 里")
         return
     check_fields(block, BLOCK_FIELDS[kind], where, errs)
     if kind in ("compare", "bars"):
@@ -268,17 +268,23 @@ def validate(data, base_dir="."):
     if not check_fields(data, PAGE_FIELDS, "页面", errs):
         raise DataError(errs)
     check_text_or_list(data, "intro", "页面", errs)
+    if data.get("sent_alone") is not None and not isinstance(data["sent_alone"], bool):
+        errs.append("页面 字段 sent_alone：应该是 true 或 false")
+    if not data.get("decisions") and not data.get("notices"):
+        errs.append("页面：decisions 和 notices 至少要有一个（汇报页只放 notices）")
     scan({k: v for k, v in data.items() if k not in ("decisions", "actions", "notices")}, "页面", errs)
     seen = {}
     for key, label, spec in (("decisions", "要选的", DECISION_FIELDS), ("actions", "要动手的", ACTION_FIELDS),
                              ("notices", "告知的", NOTICE_FIELDS)):
-        for i, item in enumerate(as_list(data, key, "页面", errs, 1 if key == "decisions" else 0), 1):
+        for i, item in enumerate(as_list(data, key, "页面", errs), 1):
             no = item.get("no") if isinstance(item, dict) else None
             where = f"{label}第 {i} 件" + (f"（编号 {no}）" if no is not None else "")
             if key == "decisions":
                 check_decision(item, where, base_dir, errs)
             elif check_fields(item, spec, where, errs):
                 check_links(item, where, errs)
+                for j, block in enumerate(as_list(item, "blocks", where, errs), 1):
+                    check_block(block, None, f"{where} 字段 blocks 第 {j} 个", base_dir, errs)
             scan(item, where, errs)
             if no is not None:
                 if str(no) in seen:
@@ -609,10 +615,11 @@ def render_decision(item, idx, base_dir):
         "</section>")
 
 
-def render_plain(item, idx, prefix, fields):
+def render_plain(item, idx, prefix, fields, base_dir, source):
     rows = "".join(line(label, inline(item[k])) for k, label in fields if item.get(k))
+    blocks = render_blocks(item.get("blocks"), None, base_dir, False)
     return (f'<section class="pl" id="dp-{prefix}{idx}"><h3><span class="no">{esc(item["no"])}</span>'
-            f'{inline(item["title"])}</h3>{rows}{links_html(item)}</section>')
+            f'{inline(item["title"])}{source}</h3>{rows}{blocks}{links_html(item)}</section>')
 
 
 def js_json(obj):
@@ -633,56 +640,119 @@ def toc_recommend(item):
     return "建议 " + inline(" ／ ".join(dict.fromkeys(out))) if out else "没有建议"
 
 
-def page_data(data):
+def page_data(sources):
+    """sources: [数据, ...]。合成页的 id 由各份 id 拼成，选择按它存。"""
     return {
-        "id": data["id"], "code": plain(data["code"]), "title": plain(data["title"]),
+        "id": "+".join(d["id"] for d in sources),
         # 同一个 id 换了内容时，旧的选择不带过来
-        "hash": hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12],
-        "items": [{"no": str(d["no"]), "title": plain(d["title"]), "controls": [
+        "hash": hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()[:12],
+        "sources": [{"code": plain(d["code"]), "title": plain(d["title"])} for d in sources],
+        "items": [{"src": si, "no": str(d["no"]), "title": plain(d["title"]), "controls": [
             {"name": plain(c["name"]), "type": c["type"], "pre": recommended(c) if c.get("preselect") else [],
              "options": [{"id": o["id"], "name": plain(o["name"]), "do": plain(o.get("do") or "")} for o in c["options"]]}
-            for c in d["controls"]]} for d in data["decisions"]],
+            for c in d["controls"]]} for si, data in enumerate(sources) for d in data.get("decisions") or []],
     }
 
 
 def render(data, base_dir="."):
     validate(data, base_dir)
-    decisions, actions, notices = (data.get(k) or [] for k in ("decisions", "actions", "notices"))
-    generated = data.get("generated_at") or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    toc = body = ""
-    group = None
-    for i, d in enumerate(decisions):
-        if d.get("group") and d["group"] != group:
-            count = sum(1 for x in decisions if x.get("group") == d["group"])
-            toc += f'<p>{inline(d["group"])}</p>'
-            body += f'<h2 class="grp">{inline(d["group"])}<small>{count} 件</small></h2>'
-        group = d.get("group")
-        due = f'<span class="tag due">{inline(d["deadline"])}</span>' if d.get("deadline") else ""
-        toc += (f'<a href="#dp-d{i}" data-toc="{i}"><span class="no">{esc(d["no"])}</span>'
-                f'<span class="tt">{inline(d["title"])}{due}</span><span class="tr">{toc_recommend(d)}</span>'
-                f'<span class="ts"></span></a>')
-        body += render_decision(d, i, base_dir)
-    rest = ""
-    for i, it in enumerate(actions):
-        due = f"期限 {inline(it['deadline'])}" if it.get("deadline") else ""
-        rest += (f'<a href="#dp-a{i}"><span class="no">{esc(it["no"])}</span><span class="tt">{inline(it["title"])}</span>'
-                 f'<span class="tr">{due}</span><span class="ts">要动手</span></a>')
-    if notices:
+    return render_sources([(data, base_dir)])
+
+
+def render_merge(sources, title):
+    """合成页：sources 是 [(数据, 数据所在目录), ...]，每份一个分组，答复按份分块。"""
+    if not sources:
+        raise DataError(["合成页至少要一份数据"])
+    errs = []
+    if not is_text(title):
+        errs.append("合成页：--title 必填")
+    else:
+        scan_text(title, "合成页 --title", errs)
+    for i, (data, base_dir) in enumerate(sources, 1):
+        try:
+            validate(data, base_dir)
+        except DataError as e:
+            name = data.get("id") if isinstance(data, dict) else None
+            errs += [f"第 {i} 份数据（{name}）：{x}" for x in e.errors]
+    if errs:
+        raise DataError(errs)
+    return render_sources(sources, title)
+
+
+def render_sources(sources, merged_title=None):
+    merged = merged_title is not None
+    datas = [d for d, _ in sources]
+    n_dec = sum(len(d.get("decisions") or []) for d in datas)
+    n_act = sum(len(d.get("actions") or []) for d in datas)
+    n_note = sum(len(d.get("notices") or []) for d in datas)
+    toc = body = rest = act = note = ""
+    di = ai = ni = 0
+    for data, base_dir in sources:
+        decisions, actions, notices = (data.get(k) or [] for k in ("decisions", "actions", "notices"))
+        source = ""
+        if merged:
+            alone = '<span class="tag pre">已单独发过链接</span>' if data.get("sent_alone") else ""
+            head = f'{inline(data["title"])}（来自 {inline(data["session"])}，{esc(data["code"])}）{alone}'
+            source = f'<span class="from">来自 {inline(data["session"])}</span>'
+            if decisions or not n_dec:
+                toc += f'<p class="src">{head}</p>'
+            if decisions:
+                body += (f'<h2 class="grp">{head}<small>{len(decisions)} 件</small></h2>'
+                         + intro_html(data.get("intro")))
+        group = None
+        for d in decisions:
+            if d.get("group") and d["group"] != group:
+                count = sum(1 for x in decisions if x.get("group") == d["group"])
+                toc += f'<p>{inline(d["group"])}</p>'
+                body += f'<h2 class="grp{" sub" if merged else ""}">{inline(d["group"])}<small>{count} 件</small></h2>'
+            group = d.get("group")
+            due = f'<span class="tag due">{inline(d["deadline"])}</span>' if d.get("deadline") else ""
+            toc += (f'<a href="#dp-d{di}" data-toc="{di}"><span class="no">{esc(d["no"])}</span>'
+                    f'<span class="tt">{inline(d["title"])}{due}</span><span class="tr">{toc_recommend(d)}</span>'
+                    f'<span class="ts"></span></a>')
+            body += render_decision(d, di, base_dir)
+            di += 1
+        for it in actions:
+            due = f"期限 {inline(it['deadline'])}" if it.get("deadline") else ""
+            rest += (f'<a href="#dp-a{ai}"><span class="no">{esc(it["no"])}</span><span class="tt">{inline(it["title"])}'
+                     f'</span><span class="tr">{due}</span><span class="ts">要动手</span></a>')
+            act += render_plain(it, ai, "a", (("do", "做什么"), ("where", "在哪做"), ("deadline", "期限")),
+                                base_dir, source)
+            ai += 1
+        for it in notices:
+            if not n_dec:
+                # 汇报页：目录列告知的每一件
+                toc += (f'<a href="#dp-n{ni}"><span class="no">{esc(it["no"])}</span><span class="tt">'
+                        f'{inline(it["title"])}</span><span class="tr"></span><span class="ts">告知</span></a>')
+            note += render_plain(it, ni, "n", (("text", "内容"),), base_dir, source)
+            ni += 1
+    if n_note and n_dec:
         rest += ('<a href="#dp-notices"><span></span><span class="tt">只是告知的 '
-                 f'{len(notices)} 件</span><span class="tr"></span><span class="ts">不用答</span></a>')
-    act = "".join(render_plain(a, i, "a", (("do", "做什么"), ("where", "在哪做"), ("deadline", "期限")))
-                  for i, a in enumerate(actions))
-    note = "".join(render_plain(n, i, "n", (("text", "内容"),)) for i, n in enumerate(notices))
+                 f'{n_note} 件</span><span class="tr"></span><span class="ts">不用答</span></a>')
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    if merged:
+        title, meta = merged_title, f"合成 {len(datas)} 份 · 生成于 {esc(now)}"
+        intro, back = "", "选完点右边，把文字贴回发你这个链接的会话"
+    else:
+        data = datas[0]
+        title, intro = data["title"], intro_html(data.get("intro"))
+        meta = (f'{esc(data["code"])} · 来自会话「{inline(data["session"])}」 · '
+                f'生成于 {esc(data.get("generated_at") or now)}')
+        back = f'选完点右边，把文字贴回会话「{inline(data["session"])}」'
+    bar = ('<div id="dp-bar"><textarea id="dp-manual" hidden readonly></textarea><div><span id="dp-count"></span>'
+           f'<span id="dp-msg">{back}</span><button id="dp-copy" type="button">复制答复</button></div></div>')
     values = {
-        "INTRO": intro_html(data.get("intro")),
-        "TITLE": inline(data["title"]), "TITLE_TEXT": esc(plain(data["title"])),
-        "CODE": esc(data["code"]), "SESSION": inline(data["session"]), "TIME": esc(generated),
-        "N": str(len(decisions)), "M": str(len(actions)), "K": str(len(notices)),
+        "INTRO": intro, "META": meta,
+        "TITLE": inline(title), "TITLE_TEXT": esc(plain(title)),
+        "N": str(n_dec), "M": str(n_act), "K": str(n_note),
         "TOC": f'<div class="toc">{toc}</div>' + (f'<div class="toc rest">{rest}</div>' if rest else ""),
-        "DECISIONS": body,
-        "ACTIONS": f'<h2>要你动手的 {len(actions)} 件</h2>{act}' if act else "",
-        "NOTICES": f'<details id="dp-notices"><summary>只是告知的 {len(notices)} 件</summary>{note}</details>' if note else "",
-        "DATA": js_json(page_data(data)), "LOGIC": LOGIC_JS, "UI": UI_JS, "CSS": CSS,
+        "DECISIONS": f"<h2>要你选的 {n_dec} 件</h2>{body}" if n_dec else "",
+        "ACTIONS": f'<h2>要你动手的 {n_act} 件</h2>{act}' if act else "",
+        # 汇报页没有要选的，告知的默认展开，也不要复制答复
+        "NOTICES": (f'<details id="dp-notices"{"" if n_dec else " open"}><summary>只是告知的 {n_note} 件</summary>'
+                    f'{note}</details>') if note else "",
+        "BAR": bar if n_dec else "",
+        "DATA": js_json(page_data(datas)), "LOGIC": LOGIC_JS, "UI": UI_JS, "CSS": CSS,
     }
     # 一次替换完，数据里碰巧出现占位符也不会再被替换
     return re.sub(r"@@([A-Z_]+)@@", lambda m: values[m.group(1)], PAGE)
@@ -710,24 +780,43 @@ function controlText(ctl, cs) {
     (ctl.type === 'check' && chosen.length < ctl.options.length ? '（其余不勾）' : '') +
     (ctl.pre.length && !cs.touched ? '（预选没改）' : '');
 }
+// 每份数据一块，块的格式和单页答复一样，合成页按块原样转回各会话
 function buildAnswer(page, state) {
-  var lines = ['[' + page.code + ' ' + page.title + '] 决定页答复'], skipped = [];
-  page.items.forEach(function (it, i) {
-    var st = state[i], note = cleanNote(st.note), head = it.no + ' ' + it.title;
-    if (isEmpty(st)) { skipped.push(head); return; }
-    var parts = pickedCount(st)
-      ? it.controls.map(function (c, k) { return controlText(c, st.c[k]); }).concat(note ? ['附言：' + note] : [])
-      : ['没选选项，我自己写：' + note];
-    lines.push(head + '｜' + parts.join('；'));
+  var blocks = [];
+  page.sources.forEach(function (src, si) {
+    var lines = ['[' + src.code + ' ' + src.title + '] 决定页答复'], skipped = [], has = false;
+    page.items.forEach(function (it, i) {
+      if (it.src !== si) return;
+      has = true;
+      var st = state[i], note = cleanNote(st.note), head = it.no + ' ' + it.title;
+      if (isEmpty(st)) { skipped.push(head); return; }
+      var parts = pickedCount(st)
+        ? it.controls.map(function (c, k) { return controlText(c, st.c[k]); }).concat(note ? ['附言：' + note] : [])
+        : ['没选选项，我自己写：' + note];
+      lines.push(head + '｜' + parts.join('；'));
+    });
+    if (!has) return;
+    if (skipped.length) lines.push('没选：' + skipped.join('、'));
+    blocks.push(lines.join('\n'));
   });
-  if (skipped.length) lines.push('没选：' + skipped.join('、'));
-  return lines.join('\n');
+  return blocks.join('\n\n');
 }
 """
 
 UI_JS = r"""
 (function () {
   var page = JSON.parse(document.getElementById('dp-data').textContent);
+  // 页面可能被放进 iframe，不靠地址栏的 # 跳转
+  document.querySelectorAll('a[href^="#dp-"]').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      var el = document.getElementById(a.getAttribute('href').slice(1));
+      if (!el) return;
+      e.preventDefault();
+      if (el.tagName === 'DETAILS') el.open = true;
+      el.scrollIntoView({ block: 'start' });
+    });
+  });
+  if (!page.items.length) return;
   var key = 'decision-page:' + page.id, state = initState(page);
   try {
     var saved = JSON.parse(localStorage.getItem(key));
@@ -795,16 +884,6 @@ UI_JS = r"""
     ta.addEventListener('input', function () { state[i].note = ta.value; save(); paint(); grow(); });
     if (ta.value) grow();
   });
-  // 页面可能被放进 iframe，不靠地址栏的 # 跳转
-  document.querySelectorAll('a[href^="#dp-"]').forEach(function (a) {
-    a.addEventListener('click', function (e) {
-      var el = document.getElementById(a.getAttribute('href').slice(1));
-      if (!el) return;
-      e.preventDefault();
-      if (el.tagName === 'DETAILS') el.open = true;
-      el.scrollIntoView({ block: 'start' });
-    });
-  });
   var msg = document.getElementById('dp-msg'), manual = document.getElementById('dp-manual');
   function done() { manual.hidden = true; msg.textContent = '已复制，贴回会话'; }
   function fallback(text) {
@@ -867,6 +946,10 @@ em{font-style:normal}
 font-size:13px;line-height:22px;font-weight:700;flex:none;overflow-wrap:normal;white-space:nowrap}
 .toc{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .toc.rest{margin-top:8px}
+.toc p.src{background:var(--fg);color:var(--card);font-size:13px;padding:3px 14px}
+.toc p.src .tag{margin-left:8px;color:var(--card);border-color:var(--card)}
+.grp.sub{font-size:15px;margin-top:16px}
+.from{font-size:12px;font-weight:400;color:var(--mut)}
 .toc p{background:var(--soft);font-size:12px;font-weight:700;color:var(--mut);padding:1px 14px}
 .toc a{display:grid;grid-template-columns:54px minmax(0,1.25fr) minmax(0,1fr) 92px;gap:10px;align-items:center;padding:4px 14px;
 color:inherit;text-decoration:none;border-top:1px solid var(--line);font-size:14px;line-height:1.5}
@@ -996,17 +1079,15 @@ PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>@@TITLE_TEXT@@</title><style>@@CSS@@</style></head><body><main>
 <h1>@@TITLE@@</h1>
-<p class="meta">@@CODE@@ · 来自会话「@@SESSION@@」 · 生成于 @@TIME@@</p>
+<p class="meta">@@META@@</p>
 @@INTRO@@
 <p class="sum"><span class="go">要你选<b>@@N@@</b>件</span><span>要你动手<b>@@M@@</b>件</span><span>只是告知<b>@@K@@</b>件</span></p>
 <nav>@@TOC@@</nav>
-<h2>要你选的 @@N@@ 件</h2>
 @@DECISIONS@@
 @@ACTIONS@@
 @@NOTICES@@
 </main>
-<div id="dp-bar"><textarea id="dp-manual" hidden readonly></textarea>
-<div><span id="dp-count"></span><span id="dp-msg">选完点右边，把文字贴回会话「@@SESSION@@」</span><button id="dp-copy" type="button">复制答复</button></div></div>
+@@BAR@@
 <script type="application/json" id="dp-data">@@DATA@@</script>
 <script>@@LOGIC@@@@UI@@</script>
 </body></html>
@@ -1015,13 +1096,19 @@ PAGE = """<!doctype html>
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="决定页：数据 JSON → 单文件 HTML")
-    parser.add_argument("data")
+    parser.add_argument("data", nargs="*")
     parser.add_argument("-o", "--output", required=True)
+    parser.add_argument("--merge", action="store_true", help="把几份数据合成一张页，每份一个分组，答复按份分块")
+    parser.add_argument("--title", help="合成页标题，--merge 时必填")
     args = parser.parse_args(argv)
+    if not args.merge and len(args.data) != 1:
+        parser.error("不加 --merge 时只能给一份数据")
     try:
-        with open(args.data, encoding="utf-8") as f:
-            data = json.load(f)
-        page = render(data, os.path.dirname(os.path.abspath(args.data)))
+        sources = []
+        for path in args.data:
+            with open(path, encoding="utf-8") as f:
+                sources.append((json.load(f), os.path.dirname(os.path.abspath(path))))
+        page = render_merge(sources, args.title) if args.merge else render(*sources[0])
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(page)
     except DataError as e:

@@ -83,10 +83,14 @@ class ValidateTest(unittest.TestCase):
             data = one()
             del data["decisions"][0]["controls"][0][key]
             self.assertIn(f"字段 {key}：必填", errors(data))
-        for key in ("id", "code", "title", "session", "decisions"):
+        for key in ("id", "code", "title", "session"):
             data = page()
             del data[key]
             self.assertIn(f"页面 字段 {key}：必填", errors(data))
+        for empty in (None, []):
+            data = page()
+            data["decisions"] = empty
+            self.assertIn("decisions 和 notices 至少要有一个", errors(data))
         self.assertIn("要动手的第 1 件（编号 9） 字段 where：必填", errors(page(actions=[{"no": 9, "title": "a", "do": "b"}])))
         self.assertIn("告知的第 1 件（编号 9） 字段 text：必填", errors(page(notices=[{"no": 9, "title": "a", "text": " "}])))
 
@@ -117,7 +121,7 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("字段 type", errors(one(blocks=[{"type": "pie"}])))
         two = decision(controls=[control(), control(name="发布", category="release")],
                        blocks=[{"type": "flow", "flows": [["a"], ["b"]]}])
-        self.assertIn("要写在对应那组 controls 的 blocks 里", errors(page(two)))
+        self.assertIn("写在那一组 controls 的 blocks 里", errors(page(two)))
 
     def test_secrets(self):
         bad = ["sk-" + "a" * 20, "gh" + "p_" + "a" * 36, "AK" + "IA" + "A" * 16, "xo" + "xb-" + "1" * 12,
@@ -256,13 +260,13 @@ class CleanTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "没有 node")
 class AnswerTest(unittest.TestCase):
     def setUp(self):
-        self.page = build.page_data(page(
+        self.page = build.page_data([page(
             decision(no="决1", title="**文案**", controls=[control(
                 category="reversible", preselect=True, options=opts("写日期", "不改", do="接 `日期` 接口。"))]),
             decision(no="决2", title="上线", controls=[control(name="合进 main"), control(name="发布", category="release")]),
             decision(no="决3", title="派单", controls=[control(
                 name="派出去", type="check", options=opts("甲", "乙", "丙"), recommend=["o0"])]),
-            decision(no="决4", title="归档")))
+            decision(no="决4", title="归档"))])
 
     def run_js(self, steps):
         code = (build.LOGIC_JS + f"var page={json.dumps(self.page)},s=initState(page);{steps};"
@@ -297,12 +301,109 @@ class AnswerTest(unittest.TestCase):
         self.assertIn("写日期", lines[1])
 
 
+def run_answer(data, steps):
+    code = (build.LOGIC_JS + f"var page={json.dumps(data)},s=initState(page);{steps};"
+            "console.log(JSON.stringify(buildAnswer(page,s)))")
+    return json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+
+
+def body(html_text):
+    return html_text.split("</style>")[1]
+
+
+class MergeTest(unittest.TestCase):
+    def setUp(self):
+        self.a = page(decision(no=1, title="文案"), decision(no=2, title="上线"), id="a", code="工具-1", title="改文案",
+                      session="模块：工具", session_id="local_aaa", notices=[{"no": "知1", "title": "已合", "text": "x"}])
+        self.b = page(decision(no=1, title="归档"), id="b", code="SSG-3", title="归档旧会话", session="模块：SSG",
+                      session_id="local_bbb", sent_alone=True)
+        self.out = build.render_merge([(self.a, HERE), (self.b, HERE)], "大总管 · 11-30 合成")
+
+    def test_page(self):
+        out = body(self.out)
+        self.assertIn("<h1>大总管 · 11-30 合成</h1>", out)
+        self.assertIn("改文案（来自 模块：工具，工具-1）", out)
+        self.assertIn("归档旧会话（来自 模块：SSG，SSG-3）", out)
+        self.assertEqual(out.count("已单独发过链接"), 2)  # 目录和分组标题各一次
+        self.assertIn("要你选<b>3</b>件", out)
+        self.assertEqual(len(re.findall(r'id="dp-d\d"', out)), 3)
+        self.assertNotIn("local_", out.split('id="dp-data"')[0])
+        self.assertLess(out.index("改文案（来自"), out.index("归档旧会话（来自"))
+
+    @unittest.skipUnless(shutil.which("node"), "没有 node")
+    def test_answer_blocks(self):
+        data = build.page_data([self.a, self.b])
+        self.assertEqual(data["id"], "a+b")
+        text = run_answer(data, "s[0].c[0].pick=['o0'];s[2].note='先不归'")
+        self.assertEqual(text, "[工具-1 改文案] 决定页答复\n1 文案｜怎么做=先合\n没选：2 上线\n\n"
+                               "[SSG-3 归档旧会话] 决定页答复\n1 归档｜没选选项，我自己写：先不归")
+        # 每块和这份数据单独出页时的答复一样
+        self.assertEqual(text.split("\n\n")[0], run_answer(build.page_data([self.a]), "s[0].c[0].pick=['o0']"))
+
+    @unittest.skipUnless(shutil.which("node"), "没有 node")
+    def test_report_source_has_no_block(self):
+        report = page(id="r", code="查-1", title="结论", decisions=[], notices=[{"no": 1, "title": "根因", "text": "x"}])
+        text = run_answer(build.page_data([report, self.b]), "")
+        self.assertEqual(text, "[SSG-3 归档旧会话] 决定页答复\n没选：1 归档")
+
+    def test_errors(self):
+        with self.assertRaises(build.DataError) as e:
+            build.render_merge([], "标题")
+        self.assertIn("至少要一份数据", e.exception.errors[0])
+        bad = copy.deepcopy(self.b)
+        bad["sent_alone"] = "yes"
+        with self.assertRaises(build.DataError) as e:
+            build.render_merge([(self.a, HERE), (bad, HERE)], " ")
+        self.assertEqual(e.exception.errors, ["合成页：--title 必填", "第 2 份数据（b）：页面 字段 sent_alone：应该是 true 或 false"])
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for d in (self.a, self.b):
+                paths.append(os.path.join(tmp, d["id"] + ".json"))
+                with open(paths[-1], "w") as f:
+                    json.dump(d, f)
+            dst = os.path.join(tmp, "p.html")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(build.main(["--merge", "--title", "合成", "-o", dst] + paths), 0)
+            with open(dst) as f:
+                self.assertIn("归档旧会话（来自", f.read())
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(build.main(["--merge", "--title", "合成", "-o", dst]), 1)
+            self.assertIn("至少要一份数据", err.getvalue())
+
+
+class ReportTest(unittest.TestCase):
+    def test_notices_only(self):
+        notices = [{"no": "结1", "title": "根因", "text": "锁等待", "blocks": [
+            {"type": "diff", "before": "等 3 秒", "after": "等 1 秒"},
+            {"type": "html", "html": "<svg><text>图</text></svg>"}]},
+            {"no": "结2", "title": "影响", "text": "两天 40 单"}]
+        out = body(build.render(page(decisions=[], notices=notices)))
+        self.assertIn('<details id="dp-notices" open>', out)
+        self.assertNotIn('id="dp-bar"', out)
+        self.assertNotIn("复制答复", out)
+        self.assertNotIn("要你选的", out)
+        self.assertIn('href="#dp-n0"', out.split("</nav>")[0])
+        self.assertIn('href="#dp-n1"', out.split("</nav>")[0])
+        self.assertIn("b-diff", out)
+        self.assertIn("<text>图</text>", out)
+        with_decision = body(build.render(page(notices=notices)))
+        self.assertIn('<details id="dp-notices">', with_decision)
+        self.assertIn('id="dp-bar"', with_decision)
+
+    def test_notice_blocks_checked(self):
+        bad = [{"no": 1, "title": "a", "text": "b", "blocks": [{"type": "flow", "flows": [["a"], ["b"]]}]}]
+        self.assertIn("告知的第 1 件（编号 1） 字段 blocks 第 1 个：flow 要对应一组选项", errors(page(notices=bad)))
+
+
 class HashTest(unittest.TestCase):
     def test_content_change_changes_hash(self):
         a = page()
         b = copy.deepcopy(a)
         b["decisions"][0]["what"] = "换了"
-        self.assertNotEqual(build.page_data(a)["hash"], build.page_data(b)["hash"])
+        self.assertNotEqual(build.page_data([a])["hash"], build.page_data([b])["hash"])
 
 
 if __name__ == "__main__":
