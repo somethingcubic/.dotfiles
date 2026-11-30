@@ -132,6 +132,24 @@ class ValidateTest(unittest.TestCase):
         for text in ("task-123456789", "https://a.com/?page=2", "password=***"):
             self.assertEqual(errors(page(decision(what=text))), "", text)
 
+    def test_secret_variants(self):
+        v = "abc" + "123"
+        bad = ["password: hunter22", '{"password":"%s"}' % v, "password " + v, "pass=" + v,
+               "MYSQL_PASSWORD：" + v, "密码是 " + v, "口令：" + v, "密码：@#abc1", "token=" + "x9" * 10,
+               "token: " + "x9" * 10, '"access_token": "%s"' % ("x9" * 10), "Authorization: Bearer " + "x9" * 10,
+               "app_secret: " + v, "root:" + v + "@tcp(1.2.3.4:3306)/db", "mysql -uroot -pAbc123",
+               "LT" + "AI" + "x" * 16, "AI" + "za" + "x" * 33, "gl" + "pat-" + "x" * 20, "np" + "m_" + "x" * 36,
+               "https://a.com/x#" + "p=abc", "https://a.com/x%3F" + "p=abc", "https://a.com/x?" + "P=abc",
+               "Pwd = " + v, "x-api-key: " + v]
+        for text in bad:
+            self.assertIn("疑似", errors(page(decision(what=text))), text)
+        ok = ["password 这个词", "password 字段不打印", "密码已换", "token 过期了", "口令已作废",
+              "https://applink.feishu.cn/client/chat/open?openChatId=oc_1&token=" + "x9" * 10,
+              "https://a.com/?page=2", "PR #2047", "提交 2480a53f9c1e", "x***@y.com", "bypass 拦截", "测试 passed 了",
+              "password=***", "token: ***abc", "pass 3 项", "mkdir -p dir", "sk-learn", "密码: ***"]
+        for text in ok:
+            self.assertEqual(errors(page(decision(what=text))), "", text)
+
     def test_email(self):
         self.assertIn("完整邮箱", errors(page(decision(now=["联系 xiao.ming@example.com 确认"]))))
         for text in ("x***@y.com", "a***b@y.com"):
@@ -162,6 +180,13 @@ class RenderTest(unittest.TestCase):
 
     def test_placeholder_in_data(self):
         self.assertIn("@@CSS@@", build.render(page(decision(what="@@CSS@@"))))
+
+    def test_block_order(self):
+        blocks = [{"type": "flow", "flows": [["a"], ["b"]]}, {"type": "diff", "before": "甲", "after": "乙"}]
+        for data in (one(blocks=blocks), page(decision(blocks=blocks))):
+            out = build.render(data).split("</style>")[1]
+            self.assertLess(out.index("b-diff"), out.index('class="opts'))
+            self.assertLess(out.index('class="opts'), out.index("b-flow"))
 
     def test_inline_marks(self):
         self.assertEqual(build.inline("a `**x**<b>` **重点**"), "a <code>**x**&lt;b&gt;</code> <b>重点</b>")

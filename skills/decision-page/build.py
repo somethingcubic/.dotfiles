@@ -56,11 +56,23 @@ SECRET_PATTERNS = [
     (r"xox[a-z]-[A-Za-z0-9-]{6,}", "Slack token"),
     (r"BEGIN (?:[A-Z]+ )*PRIVATE KEY", "私钥"),
     (r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "JWT"),
-    (r"(?i)(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?(?:token|key))\s*=\s*[^\s*]", "口令（password=xxx 这类）"),
-    (r"密码\s*[=:：]\s*[A-Za-z0-9]", "口令（密码：xxx）"),
+    (r"LTAI[0-9A-Za-z]{12,}", "阿里云 AccessKey"),
+    (r"AIza[\w-]{30,}", "Google API key"),
+    (r"glpat-[\w-]{10,}", "GitLab token"),
+    (r"npm_\w{30,}", "npm token"),
+    # 键名后跟一个没打码的值：password=x、"token": "x"、MYSQL_PASSWORD：x、pass x1；只有键名没有值的不拦
+    (r"(?i)(?<![A-Za-z0-9?&])(?:[A-Za-z0-9]+[_-])*(?:password|passwd|pass|pwd|secret|token|api[_-]?key"
+     r"|access[_-]?(?:token|key)|app[_-]?secret)(?![A-Za-z0-9])"
+     r"(?:\s*[\"']?\s*[=:：]\s*[\"']?\s*|\s+(?=[!-~]*\d))(?![*\"'])(?![!-~]*\*\*)[!-~]{3,}", "口令或 token"),
+    (r"(?:密码|口令)\s*(?:是|为)?\s*[=:：]?\s*(?![*])[!-~]{3,}", "口令（密码：xxx）"),
+    (r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "Authorization 头"),
     (r"://[^\s/:@]+:[^\s/@*]+@", "带口令的连接串"),
-    (r"[?&]p=", "带 ?p= 的链接"),
+    (r"\w+:[^@\s*]+@tcp\(", "带口令的连接串"),
+    (r"(?i)(?:\bmysql\w*|\s-u\S*)[^\n]*?\s-p[^\s*-]\S*", "命令行口令（-p）"),
+    (r"(?i)(?:[?&#]|%3f|%26|%23)p=", "带 ?p= 的链接"),
 ]
+# 飞书 applink 的 token 参数是打开会话用的，不是口令
+APPLINK_TOKEN = re.compile(r"(?i)(applink\.(?:feishu\.cn|larksuite\.com)/[^\s\"'<>]*?[?&])token=")
 EMAIL = re.compile(r"(?<![A-Za-z0-9._%+*-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 
 
@@ -227,6 +239,7 @@ def check_decision(item, where, base_dir, errs):
 def scan_text(text, where, errs):
     # 内嵌图片的 base64 会碰巧匹配密钥前缀，先去掉
     text = re.sub(r"data:image/[^\s\"']*", "", html.unescape(text))
+    text = APPLINK_TOKEN.sub(r"\1", text)
     for pattern, name in SECRET_PATTERNS:
         if re.search(pattern, text):
             errs.append(f"{where}：疑似{name}，删掉或打码")
@@ -514,8 +527,8 @@ def render_block(block, ctl, base_dir):
     return f'<figure class="blk b-{kind}"><figcaption>{title}{note}</figcaption>{content}</figure>'
 
 
-def render_blocks(blocks, ctl, base_dir):
-    out = "".join(render_block(b, ctl, base_dir) for b in blocks or [])
+def render_blocks(blocks, ctl, base_dir, per_option):
+    out = "".join(render_block(b, ctl, base_dir) for b in blocks or [] if (b["type"] in PER_OPTION) == per_option)
     return f'<div class="blks">{out}</div>' if out else ""
 
 
@@ -547,8 +560,9 @@ def render_control(ctl, ci, base_dir):
                   f'<div class="oh"><i class="box"></i><div class="ol">{opt_label(ctl, i)}</div></div>{cells}</div>')
     kind = "rich" if depth else "compact"
     return (f'<div class="ctl {kind} t-{ctl["type"]}" data-ctl="{ci}"><h4>{inline(ctl["name"])}{tags}</h4>'
+            f'{render_blocks(ctl.get("blocks"), ctl, base_dir, False)}'
             f'<div class="opts" style="--n:{min(len(opts), 4)};--r:{depth + 1}">{cards}</div>'
-            f'{render_blocks(ctl.get("blocks"), ctl, base_dir)}</div>')
+            f'{render_blocks(ctl.get("blocks"), ctl, base_dir, True)}</div>')
 
 
 def render_decision(item, idx, base_dir):
@@ -566,19 +580,18 @@ def render_decision(item, idx, base_dir):
         # 有对外发消息的选择时默认展开，不读草稿选不了
         is_open = " open" if any(c["category"] == "outbound" for c in controls) else ""
         draft = f'<details class="draft"{is_open}><summary>消息草稿</summary><p>{inline(item["draft"])}</p></details>'
-    blocks = render_blocks(item.get("blocks"), controls[0] if len(controls) == 1 else None, base_dir)
+    only = controls[0] if len(controls) == 1 else None
     tail = line("建议理由", inline(item["reason"]))
     for key, label in (("if_skip", "不选会怎样"), ("excludes", "不在这次里")):
         if item.get(key):
             tail += line(label, inline(item[key]))
-    # 按选项分列的图块跟在选项后面；说明这件事本身的图块放在选项前面
-    per_option = any(b["type"] in PER_OPTION for b in item.get("blocks") or [])
     ctls = "".join(render_control(c, i, base_dir) for i, c in enumerate(controls))
     return (
         f'<section class="dec" id="dp-d{idx}" data-idx="{idx}">'
         f'<h3><span class="no">{esc(item["no"])}</span>{inline(item["title"])}{due}</h3>'
         f'{line("要做什么", inline(item["what"]))}{line("现状", now)}'
-        f'{ctls + blocks if per_option or len(controls) == 1 else blocks + ctls}{draft}{tail}{links_html(item)}'
+        f'{render_blocks(item.get("blocks"), only, base_dir, False)}{ctls}'
+        f'{render_blocks(item.get("blocks"), only, base_dir, True)}{draft}{tail}{links_html(item)}'
         '<label class="note"><em>我自己写</em><textarea rows="1" placeholder="选了也可以附一句；都不合适就直接写"></textarea></label>'
         "</section>")
 
@@ -846,7 +859,7 @@ color:inherit;text-decoration:none;border-top:1px solid var(--line);font-size:14
 .toc .no{justify-self:start;line-height:20px;font-size:12px}
 .toc .tt{font-weight:600}
 .toc .tt .tag{margin-left:8px}
-.toc .tr{color:var(--mut);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toc .tr{color:var(--mut);font-size:13px}
 .toc .ts{color:var(--mut);text-align:right;white-space:nowrap;font-size:13px}
 .toc [data-toc] .ts{color:var(--hot);font-weight:700}
 .toc .done .ts{color:var(--acc)}
