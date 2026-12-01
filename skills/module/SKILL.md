@@ -43,7 +43,7 @@ description: 常驻模块会话的工作说明。会话标题以「模块：」�
 
 流程的最后一步完成（上线验收完、回复草稿发出或用户说不用回、调研结论交付完）：
 
-1. 按 `/Users/qiansenmiao/.dotfiles/skills/hub/收尾.md` 登记回看和顺带发现。回看的 `--metric` 开头写「[编号]」，到期时用户在本会话说「回看」，你用 `H review list` 对上是哪件。
+1. 按 `/Users/qiansenmiao/.dotfiles/skills/hub/收尾.md` 登记回看。回看的 `--metric` 开头写「[编号]」，到期时用户在本会话说「回看」，你用 `H review list` 对上是哪件。
 2. `H mark <编号> --status 结束`。大总管下一次汇报会把它列在「派出去做完的」里。
 3. 任务文件末尾写「结束 <日期>：<结果一句话>」，挪到 `D/done/`。
 
