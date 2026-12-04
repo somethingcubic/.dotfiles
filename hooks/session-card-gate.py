@@ -16,6 +16,7 @@ stop_hook_active 为真时放行，避免反复拦截。
 自判（2026-12-04 起，替代原先的 Haiku 判断）：这一轮在问他，或者没问他但小结、最后一段话里提到等待、
 时间点、问号时，拦一次，让会话把「在等谁、等什么、截止时间、要不要去别的会话、几颗星」写到
 state/selfjudge/<桌面会话 id>.json。字段和原 Haiku 判断一致，看板按它定「等你 / 已过期 / 等别人 / 已完成」。
+自判为在等他、而卡片比这一轮旧时，同时重写卡片（只在正文里问他的轮次也有最新卡片）。
 """
 import datetime as dt
 import json
@@ -144,6 +145,9 @@ def main():
     if need_judge:
         os.makedirs(JUDGE, exist_ok=True)
         parts.append(f"用 Write 写一行 JSON 到 {judge}（只写 JSON）：{JUDGE_SPEC}")
+        if not need_card and os.path.isfile(PROMPT) and stale(card, started):
+            # 没用 wrap_up 提问、只在正文里等他定的轮次：旧卡片已过时，会误导看板，自判在等他时一并重写
+            parts.append(f"如果 waiting_on 是 me_now 或 me_later，再 Read {PROMPT}，按它写一张卡片，Write 到 {card}（只写 JSON）；不是就不用写卡片。")
     parts.append("写完直接结束，不再输出文字，不再调用 wrap_up。")
     print(json.dumps({"decision": "block", "reason": "".join(parts)}, ensure_ascii=False))
     return 0
