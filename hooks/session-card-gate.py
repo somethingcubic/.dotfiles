@@ -5,6 +5,9 @@
 一周约 1,500 次调用，占订阅周额度；命令行登录的账号也和桌面 App 不一定一致（2026-12-04 额度用完、卡片全停）。
 会话自己手里有完整上下文，由它写卡片更准，也不用另起进程。
 
+每轮结束都把「这一轮是否在等他、问了什么、小结」写到 state/selfstatus/<桌面会话 id>.json，
+看板据此定会话状态，不再调用模型判断（2026-12-04 起）。
+
 判断「在等他」：这一轮（最后一个用户输入之后）调用过 wrap_up 且带 ask，或调用过 AskUserQuestion。
 卡片写到 ~/tasks/session-board/state/selfcards/<桌面会话 id>.json；文件比这一轮开始时间新就放行。
 只在桌面 App 的会话里生效（CLAUDE_CODE_ENTRYPOINT=claude-desktop，且有 CLAUDE_CODE_HOST_SESSION_ID）。
@@ -18,6 +21,7 @@ import sys
 
 BOARD = os.path.expanduser("~/tasks/session-board")
 OUT = os.path.join(BOARD, "state", "selfcards")
+STATUS = os.path.join(BOARD, "state", "selfstatus")
 PROMPT = os.path.join(BOARD, "bin", "card_prompt.txt")
 HOST_ID = re.compile(r"^local_[0-9a-f-]{36}$")
 
@@ -35,7 +39,7 @@ def is_turn_start(entry):
 
 
 def turn(path):
-    """返回（这一轮开始的时间戳秒，这一轮是否在等他）。"""
+    """返回（这一轮开始的时间戳秒，这一轮是否在等他，问他的话，wrap_up 的小结）。"""
     entries = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -54,7 +58,7 @@ def turn(path):
             started = dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
         except ValueError:
             pass
-    asks = False
+    asks, ask, recap = False, "", ""
     for e in entries[start:]:
         if e.get("type") != "assistant" or e.get("isSidechain"):
             continue
@@ -62,11 +66,22 @@ def turn(path):
             if not (isinstance(b, dict) and b.get("type") == "tool_use"):
                 continue
             name, inp = b.get("name", ""), b.get("input") or {}
-            if name.endswith("wrap_up") and str(inp.get("ask") or "").strip():
-                asks = True
+            if name.endswith("wrap_up"):
+                recap = str(inp.get("recap") or "").strip()
+                ask = str(inp.get("ask") or "").strip()
+                asks = bool(ask)
             if name == "AskUserQuestion":
-                asks = True
-    return started, asks
+                qs = inp.get("questions") or [{}]
+                asks, ask = True, str(qs[0].get("question") or "").strip()
+    return started, asks, ask, recap
+
+
+def write_status(host, asks, ask, recap):
+    os.makedirs(STATUS, exist_ok=True)
+    tmp = os.path.join(STATUS, host + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"at": int(dt.datetime.now().timestamp() * 1000), "asks": asks, "ask": ask, "recap": recap}, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(STATUS, host + ".json"))
 
 
 def main():
@@ -75,15 +90,14 @@ def main():
     except ValueError:
         return 0
     host = os.environ.get("CLAUDE_CODE_HOST_SESSION_ID", "")
-    if data.get("stop_hook_active") or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "claude-desktop" or not HOST_ID.match(host):
-        return 0
-    if not os.path.isfile(PROMPT) or not data.get("transcript_path"):
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "claude-desktop" or not HOST_ID.match(host) or not data.get("transcript_path"):
         return 0
     try:
-        started, asks = turn(data["transcript_path"])
+        started, asks, ask, recap = turn(data["transcript_path"])
     except OSError:
         return 0
-    if not asks:
+    write_status(host, asks, ask, recap)
+    if data.get("stop_hook_active") or not asks or not os.path.isfile(PROMPT):
         return 0
     card = os.path.join(OUT, host + ".json")
     if os.path.exists(card) and os.path.getmtime(card) >= started:
