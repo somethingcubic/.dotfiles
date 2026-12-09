@@ -126,6 +126,12 @@ def main():
     except OSError:
         return 0
     write_status(host, asks, ask, recap)
+    # 2026-12-09：默认不再用 Stop 钩子拦住主会话补写 selfjudge/selfcards JSON，
+    # 避免 200K+ 上下文的 Opus 主会话每轮多烧 1–2 轮额度并污染开发上下文。
+    # board.py 已有基于 selfstatus + App status_category 的 0-token 降级状态判定。
+    # 如需恢复旧拦截行为，设环境变量 SESSION_CARD_GATE_BLOCK=1。
+    if os.environ.get("SESSION_CARD_GATE_BLOCK") != "1":
+        return 0
     if data.get("stop_hook_active"):
         return 0
     card = os.path.join(OUT, host + ".json")
