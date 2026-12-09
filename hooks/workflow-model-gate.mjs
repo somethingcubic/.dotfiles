@@ -143,6 +143,13 @@ for (const [at, open] of agentCalls(script)) {
     const line = script.slice(0, at).split('\n').length
     bad.push(`  第 ${line} 行 agent() 缺 ${missing.join(' 和 ')}`)
   }
+  const mdl = String(props.get('model') || '').toLowerCase()
+  const eff = String(props.get('effort') || '').toLowerCase()
+  const hasBatch = /\b(for\s*\(|while\s*\(|parallel\s*\()|\.map\s*\(/.test(codeOnly(script))
+  if (hasBatch && !script.includes('batch-opus-ok') && (mdl.includes('opus') || mdl.includes('fable') || eff === 'xhigh')) {
+    const line = script.slice(0, at).split('\n').length
+    bad.push(`  第 ${line} 行在批量扇出（for/map/parallel）里用了 ${mdl || '重模型'}/${eff || 'xhigh'}，请改用 sonnet/haiku + low/medium（确需重档请在脚本中注明 // batch-opus-ok）`)
+  }
 }
 if (!bad.length) process.exit(0)
 
