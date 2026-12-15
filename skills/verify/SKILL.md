@@ -21,6 +21,7 @@ description: 按改动体量分级执行 build / test / vet / lint 验证。当�
 判断依据：`git diff --stat` 改动行数 + 涉及文件数。
 
 **判定原则**：验证时间不应超过编码工作量；某子 target 是硬要求（如 `verify-env-format`）就直接调子 target，不调 `make verify` umbrella。
+**契约升级线**：凡修改共享 DB 查询的 `SELECT` 列清单、`Scan` 参数、公共行结构或导出函数签名，即使 `git diff` 只有 1–2 行，也不得归入「轻型」只跑 `-run` 定向用例；必须至少按「中型」处理，跑**被改动包 + `grep` 定位的全部直接调用方所在包**的整包 `go test -count=1`。
 
 ## 工作流
 
@@ -32,6 +33,7 @@ git status            # 看跨文件分布
 ```
 
 如果跨多个 service / cmd / 含 schema 或 .proto 改动 → 直接判重型。
+如果改了共享查询的 `SELECT` 列 / `Scan` 或被多包调用的导出函数 → 先 `git grep -n <函数名>` 找齐所有直接调用方所在包，至少按中型跑完涉及各包的整包 `go test -count=1`。
 
 ### Step 2：Go 项目执行
 
