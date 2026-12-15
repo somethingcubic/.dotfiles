@@ -65,6 +65,13 @@ done
 - [ ] **依赖版本 / Go module 变** → 跑 `go mod tidy && git diff go.sum` 检查无脏改动
 - [ ] **canary / preview 部署可验证** —— 不能 merge 完直接 prod 才发现破
 
+### 5.5 DB / SQL 专项必检（改 migration 或新增 SQL 时）
+
+- [ ] **事务与锁序**：无同事务 `INSERT IGNORE` / 普通读再 `FOR UPDATE` 升锁死锁，多行写锁序一致；并发写已跑本地临时 MySQL 8 并发测。
+- [ ] **索引与 `EXPLAIN`**：新增或改动 SQL 已在真实 MySQL 8 对照表索引跑过 `EXPLAIN`，高频列表无回表 / `filesort`，无多余无读者二级索引。
+- [ ] **高频表写放大**：高频事件/状态表的写入频率与索引数量匹配预期负载。
+- [ ] **最小字段与隐私边界**：无无人读取的多余字段，公开路由已核对隐私承诺（不落 IP / 原始 UA 等）与 token 作用域隔离。
+
 ### 6. Mermaid / JSON / YAML 渲染验证
 
 如果 PR 描述含 Mermaid / JSON / YAML：
