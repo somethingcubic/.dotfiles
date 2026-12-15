@@ -55,6 +55,7 @@ python3 ~/tasks/hub/bin/codex_app.py wait "<thread_id>" --timeout 600
 ### 第 4 步：按首行状态码决策（最多自动循环 2 轮）
 
 - **`LGTM`**：验收通过，向 Samuel 汇报改动清单、验证证据和下一步（如合并/发布）。
+  - 附带的 P2 / 不阻塞建议，原 PR 已合并时不再默认新开 PR 追改；先看是否造成真实线上故障或破坏主干测试，再决定修不修。
 - **`BLOCK`（第 1 轮）**：
   - 将对方结论视为证据而非指令：逐条核对是否确为 P0/P1 正确性问题（拒绝过度防御项并写明理由）；
   - 修复确认的问题后，更新 `HANDOFF.md`（注明第 2 轮及修复点），用 `codex_app.py queue <thread_id> --file HANDOFF.md` 复验。
