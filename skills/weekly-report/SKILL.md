@@ -33,7 +33,7 @@ description: 写周报和月报。用户说「写周报」「周报准备」「�
    - 读消息：`lark-cli im +chat-messages-list --chat-id <群ID> --order desc --page-size 50 --no-reactions --as user --profile ordo`
    - 截图要下载下来看：`lark-cli im +messages-resources-download --type image --message-id <id> --file-key <key> --output lark-img/<名字>.png`。10-30 的要求有一半写在截图里，例如月报注意事项。
    - 记下四样：文档链接、本周那一节的位置、表头和填写说明、字数或格式要求。
-2. 读文档：`lark-cli docs +fetch --doc <链接>`。看表头下面的填写说明。上一周用户自己写过的那几行也要读出来：上周「下周计划」里的每一项，这周都要交代做到没有。
+2. 读文档：`lark-cli docs +fetch --doc <链接>`。飞书周报云盘目录见 `https://jinweihaowu.feishu.cn/drive/folder/HlK0f7TFIlL1Sed790gcIxYFnpu`，本地历史底档见 `~/tasks/weekly-report/周报-*.md`。开写前先复制上一周周报结构并读出表头下填写说明：上周「下周计划」里的每一项，这周都要交代做到没有（已完成 / 顺延原因 / 调整方向）。
 3. 找范例：群里被表扬的那一行（10-30 是「视频内容审稿」那行）。要求和范例当天还会变，开写前、填表前各重读一次群消息。记下范例的格式和每格字数，作为篇幅的参照。群里没人被表扬时，参照同一张表里其他人的篇幅。
 
 ## 第 2 步：先和用户过提纲
@@ -52,12 +52,14 @@ description: 写周报和月报。用户说「写周报」「周报准备」「�
 
 - **用户本周发的飞书消息**：`lark-cli im +messages-search --sender <用户 open_id> --start <周一>T00:00:00+08:00 --end <今天>T23:59:59+08:00 --page-all --as user --profile ordo`，翻页读满。用户的 open_id 用 `lark-cli auth status --json --profile ordo` 查。
 - **哪些改动已经上生产**：机器人发的上线卡片，`lark-cli im +messages-search --query "上线通知|发布|已上线" --sender-type bot --start <周一>T00:00:00+08:00 --end <今天>T23:59:59+08:00 --page-all`。没有上线记录的，只能写「已完成」，不能写「已上线」。
-- **代码**：涉及的仓库（ordo_ai、ordo-platform 的 Brand、aidd-mail-desk）按时间窗口跑 `git log` 和已合并的 PR。
-- **知识库**：AgentVault 里相关项目的 `status.md`，以及本周的 `journal/`。
-- **伙伴 agent 的记录**，用来核对提纲：
-  - 用户的两个私聊；
-  - 事项库 `~/tasks/partner/state/partner.db`，只读打开：`sqlite3 "file:<路径>?mode=ro&immutable=1"`。
-  - 用户原话：「他一直在做我本周所有工作的监控」。10-30 用这份记录找出了提纲里 4 处错误。
+- **代码**：涉及的仓库（`OrdoAI/ordo_ai`、`OrdoAI/ordo-platform`、`OrdoAI/ordo-mail`、`OrdoAI/Beacon`）按时间窗口跑 `gh pr list`（含已合并与待合并，严格区分已上生产与已合预发/测试中）。
+- **知识库**：AgentVault 里相关项目的 `status.md`、`decisions.md`，以及本周的 `journal/`。
+- **跨 3 App 本周业务会话（含已归档与收工会话）**，用来核对全貌与遗漏：
+  - Claude Code：`~/Library/Application Support/Claude/claude-code-sessions/` 下时间窗口内修改的所有 `local_*.json`（含 `isArchived: true`）；
+  - Codex App：`~/.codex/state_5.sqlite` 时间窗口内更新的非子 agent 线程（含已归档）；
+  - Antigravity：`~/.gemini/antigravity/conversation_summaries.db` 时间窗口内更新的顶层业务会话（含已归档，排除 `agent_name` 非空子会话）及 `brain/` 底档；
+  - 排除个人工具（`session-board`、`dotfiles`、`agent-eval`、`hub`、`partner`、`personal-army`）和私人会话，判定前核对摘要而非只看标题。
+- **本周日报与调研底档**：`~/tasks/weekly-report/日报-*.md`、`~/tasks/` 下的业务任务 `TASK.md` / `VERDICT.md`（排除个人工具目录），以及各仓库 `reports/tech/` 的本周调研结论。
 - **重点产品的使用数据**（10-30 是 Brand 邮件）：按业务流程一路看到回信内容、报价和客户后续动作，不能只数发信量。样本小就逐条看。先排除内部同事代操作的租户和测试租户。
 - **引用的外部数字**：查清出处和适用范围再用。10-30 写的「行业约 68%」，查下来是 B2B 销售回复买家邮件的比例。用户定保持不动，但这件事要在提纲阶段就讲清楚。
 
@@ -69,7 +71,7 @@ description: 写周报和月报。用户说「写周报」「周报准备」「�
 
 - 第一格：模块名，后面 @负责人（10-30 群里的要求：「事项后面@你自己 就可以」）。
 - 本周进展：先写「目标：① …；② …；③ …。当前阶段：…」，再按 a、b、c 写进展，每条末尾标它对应的目标，例如「（目标 ①）」。
-- 下周计划：按 1、2、3 编号，每条写「日期 + 做到什么样」，不超过 5 条。
+- 下周计划：按 1、2、3 编号，每条写「目标结果与前置依赖」，不超过 5 条；外部审核、跨团队排期等不可控节奏不写死具体日期（12-11 校准）。
 - 问题、风险与资源：「风险 1. … 2. …｜资源 1. …」，风险和资源分开写。
 
 **写法**（括号里是 10-30 的纠正）：
@@ -81,7 +83,7 @@ description: 写周报和月报。用户说「写周报」「周报准备」「�
 5. 排期先读代码再估，不照搬旧计划、每步加缓冲（「这个为啥要这么久」）。写完所有日期，逐条再核一遍。
 6. 开关和范围这类决定（例如开给谁），先用数据看分布再给建议，不默认缩到试点（「提醒应该对所有人都开啊……你先统计一波」）。
 7. 小项不为了压篇幅删掉，并进「其他」那一条（「要加回来」）。
-8. 篇幅照范例来。三行写完数字数：去掉标签，数进展、计划、风险与资源三格的字数，含标点，和范例并排给用户看。10-30 范例 401 字；用户定稿 Brand 405 字、SSG 705 字、整合通讯 197 字；初版三行一共 2,473 字，被说「啰嗦」。超出很多时，按 10-30 找到的 5 个原因压：
+8. 篇幅照范例来。按 Brand / SSG 分行写全核心进展、实测判断、下周计划与风险资源，总篇幅对照历史范例（约 1,500–2,200 字），不套用日会 600 字短模板。三行写完数字数：去掉标签，数进展、计划、风险与资源三格的字数，含标点，和范例并排给用户看。10-30 范例 401 字；用户定稿 Brand 405 字、SSG 705 字、整合通讯 197 字；初版三行一共 2,473 字，被说「啰嗦」。超出很多时，按 10-30 找到的 5 个原因压：
    - 进展里又写了一遍计划的日期，日期只放在计划列；
    - 一条里塞了背景、原因、数据、方案，原因和细节留给复盘；
    - 条目太多；
