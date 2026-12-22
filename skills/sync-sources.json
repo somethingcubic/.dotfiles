@@ -30,9 +30,9 @@
     },
     {
       "name": "shadcn-ui",
-      "repo": "google-labs-code/stitch-skills",
+      "repo": "shadcn-ui/ui",
       "ref": "main",
-      "source": "skills/shadcn-ui",
+      "source": "skills/shadcn",
       "target": "skills/shadcn-ui"
     },
     {
