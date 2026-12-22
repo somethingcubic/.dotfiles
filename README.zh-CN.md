@@ -59,7 +59,6 @@ AdaL, Amp, Antigravity, Augment, Claude Code, Cline, CodeBuddy, Codex, Command C
 | **[duoduo](./DUODUO.md)** | Opus + Codex 交叉审查 PR |
 | **chrome-devtools-mcp-fix** | 修复 chrome-devtools MCP 连接问题 |
 | **chrome-devtools-mock** | 通过 Chrome DevTools 注入脚本 mock 前端 API 数据 |
-| **droid-bin-mod** | 修改 droid 二进制以禁用输出截断 |
 | **find-skills** | 发现和安装 agent skills |
 | **frontend-design** | 创建生产级前端界面 |
 | **react** | React 组件开发指南 |
