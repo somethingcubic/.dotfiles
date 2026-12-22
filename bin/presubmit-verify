@@ -46,12 +46,23 @@ FUNC_METHOD_RE = re.compile(
 )
 FUNC_RE = re.compile(r"^func\s+([A-Za-z_]\w*)\s*(?:\[|\()")
 TYPE_RE = re.compile(r"^type\s+([A-Za-z_]\w*)\b")
+STRUCT_HEADER_RE = re.compile(r"^type\s+([A-Za-z_]\w*)\s+struct\s*\{")
+STRUCT_FIELD_RE = re.compile(r"^\s+([A-Za-z_]\w*)\b")
 VAR_CONST_SINGLE_RE = re.compile(r"^(?:var|const)\s+([A-Za-z_]\w*)\b")
 TEST_FUNC_RE = re.compile(r"^func\s+(Test\w+)\s*\(", re.MULTILINE)
 BLOCK_DECL_RE = re.compile(r"^(?:var|const)\s*\(\s*$")
 BLOCK_IDENT_RE = re.compile(r"^\s+([A-Za-z_]\w*)\b(?:\s+[^=]+)?\s*(?:=|$)")
 IGNORE_SYMS = {"main", "init"}
 TS_TEST_RE = re.compile(r"\.(?:vitest|test|spec)\.tsx?$")
+NEW_ERR_SENTINEL_RE = re.compile(
+    r"^(?:var\s+|\s+)(Err[A-Z]\w*)\b[^=\n]*=\s*(?:errors\.New|fmt\.Errorf)\b"
+)
+PTR_MUTATION_RE = re.compile(
+    r"^\s+(?:\*([A-Za-z_]\w*)|([A-Za-z_]\w*)\.([A-Z][A-Za-z0-9_]*|[a-z][A-Za-z0-9_]*))\s*(?:=[^=])"
+)
+NEW_LOOKUP_CALL_RE = re.compile(
+    r"\.\s*((?:Get|Find|Load|Fetch|Query|List|Select)[A-Z]\w*)\s*\("
+)
 
 
 def run_cmd(cmd, cwd=None, capture=True, check=False):
@@ -141,16 +152,17 @@ def extract_decls_from_line(line):
 
 
 def extract_enclosing_decls(file_path, line_numbers):
-    syms = set()
+    local_syms = set()
+    export_syms = set()
     if not os.path.isfile(file_path):
-        return syms
+        return local_syms, export_syms
     try:
         with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
             lines = f.read().splitlines()
     except OSError:
-        return syms
+        return local_syms, export_syms
     if not lines:
-        return syms
+        return local_syms, export_syms
     for ln in line_numbers:
         idx = min(max(ln - 1, 0), len(lines) - 1)
         # Scan upward to the nearest top-level declaration.
@@ -159,27 +171,48 @@ def extract_enclosing_decls(file_path, line_numbers):
             if not raw or raw.startswith("//"):
                 continue
             if raw[0] not in (" ", "\t"):
+                sm = STRUCT_HEADER_RE.match(raw)
+                if sm and i != idx:
+                    struct_name = sm.group(1)
+                    local_syms.add(struct_name)
+                    target = lines[idx]
+                    stripped = target.strip()
+                    if stripped and not stripped.startswith("//") and not stripped.startswith("}"):
+                        fm = STRUCT_FIELD_RE.match(target)
+                        if fm:
+                            field_name = fm.group(1)
+                            local_syms.add(field_name)
+                            if is_exported(field_name):
+                                export_syms.add(field_name)
+                    break
                 found = extract_decls_from_line(raw)
                 if found:
-                    syms.update(found)
+                    local_syms.update(found)
+                    export_syms.update(s for s in found if is_exported(s))
                     break
                 if BLOCK_DECL_RE.match(raw):
                     # Try the changed line itself for a var/const block entry.
                     bm = BLOCK_IDENT_RE.match(lines[idx])
                     if bm:
-                        syms.add(bm.group(1))
+                        name = bm.group(1)
+                        local_syms.add(name)
+                        if is_exported(name):
+                            export_syms.add(name)
                     break
                 if raw.startswith("}") or raw.startswith(")"):
                     # Keep scanning only if we started on a closing brace of something else.
                     continue
-    return {s for s in syms if s not in IGNORE_SYMS}
+    local_syms = {s for s in local_syms if s not in IGNORE_SYMS}
+    export_syms = {s for s in export_syms if s not in IGNORE_SYMS}
+    return local_syms, export_syms
 
 
 def extract_go_changed_symbols(root, diff_spec, non_test_files):
     all_syms = set()
+    exported_syms = set()
     if not non_test_files:
-        return all_syms, set()
-    cmd = ["git", "diff", "-U0"] + diff_spec + ["--"] + sorted(non_test_files)
+        return all_syms, exported_syms
+    cmd = ["git", "diff", "-w", "-U0"] + diff_spec + ["--"] + sorted(non_test_files)
     diff_out = run_cmd(cmd, cwd=root).stdout
     cur_file = None
     file_lines = {}
@@ -199,23 +232,85 @@ def extract_go_changed_symbols(root, diff_spec, non_test_files):
                 if count <= 1:
                     file_lines[cur_file].append(start)
                 else:
-                    file_lines[cur_file].append(start)
-                    file_lines[cur_file].append(start + count - 1)
-                    if count > 2:
-                        file_lines[cur_file].append(start + count // 2)
+                    # Include every changed line up to 40 so multi-field struct edits don't miss fields.
+                    if count <= 40:
+                        file_lines[cur_file].extend(range(start, start + count))
+                    else:
+                        file_lines[cur_file].extend([start, start + count // 2, start + count - 1])
         elif line.startswith("-") and not line.startswith("---"):
             for s in extract_decls_from_line(line[1:]):
                 if s not in IGNORE_SYMS:
                     all_syms.add(s)
+                    if is_exported(s):
+                        exported_syms.add(s)
         elif line.startswith("+") and not line.startswith("+++"):
             for s in extract_decls_from_line(line[1:]):
                 if s not in IGNORE_SYMS:
                     all_syms.add(s)
+                    if is_exported(s):
+                        exported_syms.add(s)
     for rel_path, lns in file_lines.items():
         if lns:
-            all_syms.update(extract_enclosing_decls(os.path.join(root, rel_path), lns))
-    exported_syms = {s for s in all_syms if is_exported(s)}
+            loc, exp = extract_enclosing_decls(os.path.join(root, rel_path), lns)
+            all_syms.update(loc)
+            exported_syms.update(exp)
     return all_syms, exported_syms
+
+
+def collect_go_impact_signals(root, diff_spec, non_test_files):
+    new_errors = set()
+    mutations = set()
+    lookup_calls = set()
+    if not non_test_files:
+        return new_errors, mutations, lookup_calls
+    cmd = ["git", "diff", "-w", "-U0"] + diff_spec + ["--"] + sorted(non_test_files)
+    diff_out = run_cmd(cmd, cwd=root).stdout
+    for line in diff_out.splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        code = line[1:]
+        stripped = code.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        # Strip trailing line comment for cleaner matching.
+        if "//" in code:
+            code = code.split("//", 1)[0]
+        em = NEW_ERR_SENTINEL_RE.match(code)
+        if em:
+            new_errors.add(em.group(1))
+        pm = PTR_MUTATION_RE.match(code)
+        if pm:
+            if pm.group(1):
+                mutations.add("*" + pm.group(1))
+            elif pm.group(2) and pm.group(3):
+                mutations.add(f"{pm.group(2)}.{pm.group(3)}")
+        for lm in NEW_LOOKUP_CALL_RE.finditer(code):
+            lookup_calls.add(lm.group(1))
+    return new_errors, mutations, lookup_calls
+
+
+def print_impact_signals(new_errors, mutations, lookup_calls):
+    if new_errors:
+        items = ", ".join(sorted(new_errors)[:12])
+        more = "..." if len(new_errors) > 12 else ""
+        print(
+            f"[impact] new error sentinels ({items}{more}): "
+            "check all callers' error classifier, retry, and circuit-breaker handling"
+        )
+    if mutations:
+        items = ", ".join(sorted(mutations)[:12])
+        more = "..." if len(mutations) > 12 else ""
+        print(
+            f"[impact] pointer/receiver mutations ({items}{more}): "
+            "check all callers for stale cached fields read before the call"
+        )
+    if lookup_calls:
+        items = ", ".join(sorted(lookup_calls)[:12])
+        more = "..." if len(lookup_calls) > 12 else ""
+        print(
+            f"[impact] newly added lookup/query calls ({items}{more}): "
+            "inspect implementation and SQL WHERE filters (e.g. status='active') for full-enum coverage"
+        )
 
 
 def build_symbol_regex(syms):
@@ -341,6 +436,8 @@ def verify_go_module(root, mod_root, mod_files, diff_spec, dry_run, use_race):
             f"[go] changed symbols: {len(all_syms)} total, {len(exported_syms)} exported"
             + (f" ({', '.join(sorted(exported_syms)[:12])}{'...' if len(exported_syms) > 12 else ''})" if exported_syms else "")
         )
+        new_errors, mutations, lookup_calls = collect_go_impact_signals(root, diff_spec, changed_non_test)
+        print_impact_signals(new_errors, mutations, lookup_calls)
 
     changed_import_paths = {p["import_path"] for p in changed_pkgs.values()}
     imp_path_to_exp_syms = {
