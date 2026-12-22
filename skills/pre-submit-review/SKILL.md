@@ -41,6 +41,7 @@ description: PR push 之前的红队自审 checklist。当你即将 git push、�
 - **如果我是 ops：deploy 这个 commit 后 1 小时内最可能爆的 metric 是什么？**
 - **如果我是产品：这个改动对用户感知有什么副作用？我说过吗？**
 - **每一条"X 不受影响 / X 不会变"的否定式断言，grep 过所有写侧了吗？** 只 grep 读侧证明不了"不变"——证伪"某数据不变"要列出全部写入路径。教训 2026-09-16：声称"引用只进 wire body、OSS 正文不变"，只查了谁读 OSS，漏了 finalizer 用 ledger body 回写 OSS，对抗 review 判 BLOCKER。
+- **新增或修改的冲突、降级、错误分支（含修 review 引入的分支），穷举目标状态的全部枚举值并核对外部 I/O 前的快照顺序了吗？** 不得用「重读非空就返回成功」这类泛化兜底掩盖 `revoked`、`disabled` 或过期等终态/异常态。
 - **过程纪律：有没有偏离主线扩 scope？有没有加没被要求的防卫机制/抽象？推导性结论都按 truth-directive 标了 [推断]/[未验证] 吗？**
 
 写出至少 1 个"我自己都不太放心的点"。**不允许全部回答"没问题"**——如果你真的找不到弱点，再读一遍 diff，肯定漏了。
@@ -82,15 +83,19 @@ cat <doc> | sed -n '/```json/,/```/p' | sed '1d;$d' | jq . > /dev/null
 # Mermaid 用在线 mermaid live 或 mmdc CLI 渲染验证
 ```
 
-### 7. 写完成 marker（hook 强制校验）
+### 7. 运行 `presubmit-verify` 生成完成 marker（hook 强制校验）
 
 全部检查项通过后，在仓库内执行：
 
 ```bash
-git rev-parse HEAD > "$(git rev-parse --git-dir)/presubmit-ok"
+~/.dotfiles/bin/presubmit-verify --redteam "<写明最弱假设、边界或仍不放心的点，≥10 字符>"
 ```
 
-`cmd-guards.sh` hook 会在 `git push` / `gh pr create` 时校验 marker 存在且 sha == 当前 HEAD，不一致直接 deny。改代码后 HEAD 变化 marker 自动失效，需重跑本 skill。紧急绕过（仅限用户明确授权）：命令前缀 `PRESUBMIT_SKIP=1`。
+`presubmit-verify` 会按反向依赖图跑改动包与受影响的反向依赖验证，全部通过后写入结构化 `<git-dir>/presubmit-ok`（含 `sha=`、`tool=presubmit-verify`、`redteam=`）。`cmd-guards.sh` 会：
+- 在 Guard 3a 拦截手动写入 `presubmit-ok`（如 `>`、`tee`、`cp`、`python3`）；
+- 在 Guard 3b 的 `git push` / `gh pr create` 时校验 `sha == 当前 HEAD`、`tool=presubmit-verify` 且 `redteam=` 非空。
+
+改代码后 HEAD 变化 marker 自动失效，须重跑 `presubmit-verify`（修 review 改动共享函数行为或新增控制流分支同样不豁免）。紧急绕过（仅限用户明确授权）：命令前缀 `PRESUBMIT_SKIP=1`。
 
 ## 输出格式
 

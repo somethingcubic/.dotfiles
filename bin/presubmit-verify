@@ -1,0 +1,720 @@
+#!/usr/bin/env python3
+"""presubmit-verify — Run dependency-aware verification and write structured .git/presubmit-ok.
+
+Stdlib-only Python 3 script. Intended to be the sole sanctioned writer of
+<git-dir>/presubmit-ok (enforced by hooks/cmd-guards.sh Guard 3a/3b).
+"""
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+PLACEHOLDER_REDTEAM = {
+    "none",
+    "n/a",
+    "na",
+    "ok",
+    "pass",
+    "passed",
+    "lgtm",
+    "good",
+    "fine",
+    "todo",
+    "tbd",
+    "无",
+    "没有",
+    "没问题",
+    "正常",
+    "已检查",
+    "已通过",
+    "跳过",
+    "无问题",
+    "可以",
+}
+
+LARGE_PKG_TEST_FILE_THRESHOLD = 30
+MAX_TEST_BATCH = 80
+MAX_EMPTY_SYM_IMPORTERS = 15
+
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+FUNC_METHOD_RE = re.compile(
+    r"^func\s+\(\s*(?:[A-Za-z_]\w*\s+)?\*?([A-Za-z_]\w*)\s*\)\s+([A-Za-z_]\w*)\s*\("
+)
+FUNC_RE = re.compile(r"^func\s+([A-Za-z_]\w*)\s*(?:\[|\()")
+TYPE_RE = re.compile(r"^type\s+([A-Za-z_]\w*)\b")
+VAR_CONST_SINGLE_RE = re.compile(r"^(?:var|const)\s+([A-Za-z_]\w*)\b")
+TEST_FUNC_RE = re.compile(r"^func\s+(Test\w+)\s*\(", re.MULTILINE)
+BLOCK_DECL_RE = re.compile(r"^(?:var|const)\s*\(\s*$")
+BLOCK_IDENT_RE = re.compile(r"^\s+([A-Za-z_]\w*)\b(?:\s+[^=]+)?\s*(?:=|$)")
+IGNORE_SYMS = {"main", "init"}
+TS_TEST_RE = re.compile(r"\.(?:vitest|test|spec)\.tsx?$")
+
+
+def run_cmd(cmd, cwd=None, capture=True, check=False):
+    proc = subprocess.run(
+        cmd,
+        cwd=cwd,
+        text=True,
+        capture_output=capture,
+    )
+    if check and proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"command failed ({proc.returncode}): {' '.join(cmd)}\n{detail}")
+    return proc
+
+
+def is_exported(name):
+    return bool(name) and name[0].isupper()
+
+
+def validate_redteam(text):
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return None, "--redteam is required and must be non-empty"
+    if len(cleaned) < 10:
+        return None, f"--redteam is too short ({len(cleaned)} < 10 chars): describe the weakest assumption or edge case"
+    norm = cleaned.lower().strip("。.!！,，;；:：'\"")
+    if norm in PLACEHOLDER_REDTEAM:
+        return None, f"--redteam cannot be a placeholder ({cleaned!r})"
+    return cleaned, None
+
+
+def git_info(cwd):
+    root = os.path.realpath(run_cmd(["git", "rev-parse", "--show-toplevel"], cwd=cwd, check=True).stdout.strip())
+    git_dir_raw = run_cmd(["git", "rev-parse", "--git-dir"], cwd=root, check=True).stdout.strip()
+    git_dir = os.path.realpath(git_dir_raw if os.path.isabs(git_dir_raw) else os.path.join(root, git_dir_raw))
+    head = run_cmd(["git", "rev-parse", "HEAD"], cwd=root, check=True).stdout.strip()
+    return root, git_dir, head
+
+
+def resolve_base(root, explicit_base):
+    if explicit_base:
+        candidates = [explicit_base]
+    else:
+        candidates = ["origin/main", "main", "origin/master", "master", "HEAD~1"]
+    for ref in candidates:
+        p = run_cmd(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root)
+        if p.returncode != 0:
+            continue
+        mb = run_cmd(["git", "merge-base", "HEAD", ref], cwd=root)
+        if mb.returncode == 0 and mb.stdout.strip():
+            return ref, mb.stdout.strip()
+        sha = p.stdout.strip()
+        if sha:
+            return ref, sha
+    return None, None
+
+
+def find_nearest_file(start_dir, stop_root, filename):
+    cur = os.path.realpath(start_dir)
+    stop = os.path.realpath(stop_root)
+    while True:
+        cand = os.path.join(cur, filename)
+        if os.path.isfile(cand):
+            return cur
+        if cur == stop:
+            return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def extract_decls_from_line(line):
+    m = FUNC_METHOD_RE.match(line)
+    if m:
+        return [m.group(1), m.group(2)]
+    m = FUNC_RE.match(line)
+    if m:
+        return [m.group(1)]
+    m = TYPE_RE.match(line)
+    if m:
+        return [m.group(1)]
+    m = VAR_CONST_SINGLE_RE.match(line)
+    if m:
+        return [m.group(1)]
+    return []
+
+
+def extract_enclosing_decls(file_path, line_numbers):
+    syms = set()
+    if not os.path.isfile(file_path):
+        return syms
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return syms
+    if not lines:
+        return syms
+    for ln in line_numbers:
+        idx = min(max(ln - 1, 0), len(lines) - 1)
+        # Scan upward to the nearest top-level declaration.
+        for i in range(idx, -1, -1):
+            raw = lines[i]
+            if not raw or raw.startswith("//"):
+                continue
+            if raw[0] not in (" ", "\t"):
+                found = extract_decls_from_line(raw)
+                if found:
+                    syms.update(found)
+                    break
+                if BLOCK_DECL_RE.match(raw):
+                    # Try the changed line itself for a var/const block entry.
+                    bm = BLOCK_IDENT_RE.match(lines[idx])
+                    if bm:
+                        syms.add(bm.group(1))
+                    break
+                if raw.startswith("}") or raw.startswith(")"):
+                    # Keep scanning only if we started on a closing brace of something else.
+                    continue
+    return {s for s in syms if s not in IGNORE_SYMS}
+
+
+def extract_go_changed_symbols(root, diff_spec, non_test_files):
+    all_syms = set()
+    if not non_test_files:
+        return all_syms, set()
+    cmd = ["git", "diff", "-U0"] + diff_spec + ["--"] + sorted(non_test_files)
+    diff_out = run_cmd(cmd, cwd=root).stdout
+    cur_file = None
+    file_lines = {}
+    for line in diff_out.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = line[6:].strip()
+            file_lines.setdefault(cur_file, [])
+        elif line.startswith("+++ /dev/null"):
+            cur_file = None
+        elif line.startswith("@@ "):
+            if cur_file is None:
+                continue
+            m = HUNK_RE.match(line)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                if count <= 1:
+                    file_lines[cur_file].append(start)
+                else:
+                    file_lines[cur_file].append(start)
+                    file_lines[cur_file].append(start + count - 1)
+                    if count > 2:
+                        file_lines[cur_file].append(start + count // 2)
+        elif line.startswith("-") and not line.startswith("---"):
+            for s in extract_decls_from_line(line[1:]):
+                if s not in IGNORE_SYMS:
+                    all_syms.add(s)
+        elif line.startswith("+") and not line.startswith("+++"):
+            for s in extract_decls_from_line(line[1:]):
+                if s not in IGNORE_SYMS:
+                    all_syms.add(s)
+    for rel_path, lns in file_lines.items():
+        if lns:
+            all_syms.update(extract_enclosing_decls(os.path.join(root, rel_path), lns))
+    exported_syms = {s for s in all_syms if is_exported(s)}
+    return all_syms, exported_syms
+
+
+def build_symbol_regex(syms):
+    if not syms:
+        return None
+    parts = [re.escape(s) for s in sorted(syms)]
+    return re.compile(r"\b(?:" + "|".join(parts) + r")\b")
+
+
+def dir_matches_regex(pkg_dir, sym_re, only_tests=False):
+    if sym_re is None or not os.path.isdir(pkg_dir):
+        return False
+    try:
+        entries = sorted(os.listdir(pkg_dir))
+    except OSError:
+        return False
+    for name in entries:
+        if not name.endswith(".go"):
+            continue
+        if only_tests and not name.endswith("_test.go"):
+            continue
+        p = os.path.join(pkg_dir, name)
+        if not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                if sym_re.search(f.read()):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def collect_matching_tests(pkg_dir, sym_re, modified_test_basenames):
+    tests = []
+    seen = set()
+    if not os.path.isdir(pkg_dir):
+        return tests
+    for name in sorted(os.listdir(pkg_dir)):
+        if not name.endswith("_test.go"):
+            continue
+        p = os.path.join(pkg_dir, name)
+        if not os.path.isfile(p):
+            continue
+        try:
+            content = open(p, "r", encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        if name in modified_test_basenames or (sym_re is not None and sym_re.search(content)):
+            for m in TEST_FUNC_RE.finditer(content):
+                fn = m.group(1)
+                if fn not in seen:
+                    seen.add(fn)
+                    tests.append(fn)
+    return tests
+
+
+def rel_go_pkg(mod_root, pkg_dir):
+    rel = os.path.relpath(pkg_dir, mod_root)
+    return "." if rel == "." else "./" + rel.replace(os.sep, "/")
+
+
+def verify_go_module(root, mod_root, mod_files, diff_spec, dry_run, use_race):
+    print(f"[go] module: {os.path.relpath(mod_root, root)}")
+    list_fmt = (
+        '{{.ImportPath}}|{{.Dir}}|{{len .TestGoFiles}}|{{len .XTestGoFiles}}|'
+        '{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}'
+    )
+    proc = run_cmd(["go", "list", "-f", list_fmt, "./..."], cwd=mod_root)
+    if proc.returncode != 0:
+        print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
+        return False, []
+
+    pkg_by_dir = {}
+    all_pkgs = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("|", 4)
+        if len(parts) != 5:
+            continue
+        imp_path, pdir, nt, nxt, imps_str = parts
+        info = {
+            "import_path": imp_path,
+            "dir": os.path.realpath(pdir),
+            "test_files": int(nt) + int(nxt),
+            "imports": set(imps_str.split()),
+        }
+        pkg_by_dir[info["dir"]] = info
+        all_pkgs.append(info)
+
+    changed_pkgs = {}
+    changed_non_test = []
+    changed_non_test_by_pkg = {}
+    changed_test_basenames = {}
+    for rel_f in mod_files:
+        abs_f = os.path.realpath(os.path.join(root, rel_f))
+        pdir = os.path.dirname(abs_f)
+        if rel_f.endswith("_test.go"):
+            changed_test_basenames.setdefault(pdir, set()).add(os.path.basename(rel_f))
+        else:
+            changed_non_test.append(rel_f)
+            changed_non_test_by_pkg.setdefault(pdir, []).append(rel_f)
+        if pdir in pkg_by_dir:
+            changed_pkgs[pdir] = pkg_by_dir[pdir]
+
+    if not changed_pkgs:
+        print("[go] no active Go packages matched changed files (likely deleted)")
+        return True, []
+
+    pkg_all_syms = {}
+    pkg_exp_syms = {}
+    all_syms = set()
+    exported_syms = set()
+    for pdir, files_in_pkg in changed_non_test_by_pkg.items():
+        if pdir not in pkg_by_dir:
+            continue
+        p_all, p_exp = extract_go_changed_symbols(root, diff_spec, files_in_pkg)
+        pkg_all_syms[pdir] = p_all
+        pkg_exp_syms[pdir] = p_exp
+        all_syms.update(p_all)
+        exported_syms.update(p_exp)
+    if changed_non_test:
+        print(
+            f"[go] changed symbols: {len(all_syms)} total, {len(exported_syms)} exported"
+            + (f" ({', '.join(sorted(exported_syms)[:12])}{'...' if len(exported_syms) > 12 else ''})" if exported_syms else "")
+        )
+
+    changed_import_paths = {p["import_path"] for p in changed_pkgs.values()}
+    imp_path_to_exp_syms = {
+        pkg_by_dir[d]["import_path"]: pkg_exp_syms.get(d, set())
+        for d in changed_pkgs
+    }
+    changed_rel_list = sorted(rel_go_pkg(mod_root, d) for d in changed_pkgs)
+
+    direct_importers = []
+    if changed_non_test:
+        for info in all_pkgs:
+            if info["dir"] in changed_pkgs:
+                continue
+            if info["imports"] & changed_import_paths:
+                direct_importers.append(info)
+        direct_importers.sort(key=lambda x: x["import_path"])
+
+    affected_importers = []
+    importer_sym_map = {}
+    if direct_importers:
+        tested_importers = [p for p in direct_importers if p["test_files"] > 0]
+        if exported_syms:
+            for p in tested_importers:
+                matched_syms = set()
+                for imp in p["imports"] & changed_import_paths:
+                    matched_syms.update(imp_path_to_exp_syms.get(imp, set()))
+                if not matched_syms:
+                    continue
+                p_re = build_symbol_regex(matched_syms)
+                if dir_matches_regex(p["dir"], p_re, only_tests=False):
+                    affected_importers.append(p)
+                    importer_sym_map[p["dir"]] = p_re
+        elif len(tested_importers) <= MAX_EMPTY_SYM_IMPORTERS:
+            affected_importers = tested_importers
+        else:
+            print(
+                f"[go] note: no exported symbols detected and {len(tested_importers)} tested "
+                f"direct importers (> {MAX_EMPTY_SYM_IMPORTERS}); compile-checking all importers only"
+            )
+
+    print(f"[go] vet targets ({len(changed_rel_list)}): {' '.join(changed_rel_list)}")
+    if direct_importers:
+        imp_rel_list = [rel_go_pkg(mod_root, p["dir"]) for p in direct_importers]
+        print(f"[go] compile-check direct importers ({len(imp_rel_list)}): {' '.join(imp_rel_list)}")
+    else:
+        imp_rel_list = []
+
+    if affected_importers:
+        aff_list = [rel_go_pkg(mod_root, p["dir"]) for p in affected_importers]
+        print(f"[go] symbol-matched importer test targets ({len(aff_list)}): {' '.join(aff_list)}")
+
+    summary_items = []
+    # Plan test executions for changed packages + affected importers.
+    test_plan = []
+    for p in sorted(changed_pkgs.values(), key=lambda x: x["import_path"]):
+        rel_p = rel_go_pkg(mod_root, p["dir"])
+        if p["test_files"] == 0:
+            print(f"[go] skip tests (0 test files): {rel_p}")
+            continue
+        if p["test_files"] <= LARGE_PKG_TEST_FILE_THRESHOLD:
+            test_plan.append((rel_p, "full", []))
+        else:
+            mod_tests = changed_test_basenames.get(p["dir"], set())
+            p_all_re = build_symbol_regex(pkg_all_syms.get(p["dir"], set()))
+            matched = collect_matching_tests(p["dir"], p_all_re, mod_tests)
+            test_plan.append((rel_p, "large", matched))
+
+    for p in affected_importers:
+        rel_p = rel_go_pkg(mod_root, p["dir"])
+        if p["test_files"] <= LARGE_PKG_TEST_FILE_THRESHOLD:
+            test_plan.append((rel_p, "full", []))
+        else:
+            matched = collect_matching_tests(p["dir"], importer_sym_map.get(p["dir"]), set())
+            test_plan.append((rel_p, "large", matched))
+
+    for rel_p, mode, tests in test_plan:
+        if mode == "full":
+            print(f"[go] test plan (full): {rel_p}")
+            summary_items.append(f"go:{rel_p}")
+        else:
+            print(f"[go] test plan (large-pkg compile + {len(tests)} tests): {rel_p}")
+            if tests:
+                preview = ", ".join(tests[:10]) + ("..." if len(tests) > 10 else "")
+                print(f"     tests: {preview}")
+            summary_items.append(f"go:{rel_p}({len(tests)})")
+
+    if dry_run:
+        return True, summary_items
+
+    # 1. go vet on changed packages
+    vet_cmd = ["go", "vet"] + changed_rel_list
+    print(f"[go] running: {' '.join(vet_cmd)}")
+    if run_cmd(vet_cmd, cwd=mod_root, capture=False).returncode != 0:
+        return False, summary_items
+
+    # 2. Compile-check all direct importers (catches cross-package API/type breaks cheaply)
+    if imp_rel_list:
+        comp_cmd = ["go", "test", "-run=^$"] + imp_rel_list
+        print(f"[go] running: {' '.join(comp_cmd)}")
+        if run_cmd(comp_cmd, cwd=mod_root, capture=False).returncode != 0:
+            return False, summary_items
+
+    # 3. Run tests
+    race_flags = ["-race"] if use_race else []
+    for rel_p, mode, tests in test_plan:
+        if mode == "full":
+            tcmd = ["go", "test"] + race_flags + ["-count=1", rel_p]
+            print(f"[go] running: {' '.join(tcmd)}")
+            if run_cmd(tcmd, cwd=mod_root, capture=False).returncode != 0:
+                return False, summary_items
+        else:
+            ccmd = ["go", "test", "-run=^$", rel_p]
+            print(f"[go] running: {' '.join(ccmd)}")
+            if run_cmd(ccmd, cwd=mod_root, capture=False).returncode != 0:
+                return False, summary_items
+            if not tests:
+                print(f"[go] note: no symbol-matched Test* functions in {rel_p} (compile-check passed)")
+                continue
+            for i in range(0, len(tests), MAX_TEST_BATCH):
+                batch = tests[i : i + MAX_TEST_BATCH]
+                pattern = "^(" + "|".join(re.escape(t) for t in batch) + ")$"
+                tcmd = ["go", "test"] + race_flags + ["-count=1", "-run", pattern, rel_p]
+                print(f"[go] running batch {i // MAX_TEST_BATCH + 1}: {rel_p} ({len(batch)} tests)")
+                if run_cmd(tcmd, cwd=mod_root, capture=False).returncode != 0:
+                    return False, summary_items
+
+    return True, summary_items
+
+
+def verify_ts_package(root, pkg_root, files, dry_run):
+    rel_root = os.path.relpath(pkg_root, root)
+    print(f"[ts] package: {rel_root}")
+    has_tsconfig = os.path.isfile(os.path.join(pkg_root, "tsconfig.json"))
+    pkg_json_path = os.path.join(pkg_root, "package.json")
+    has_vitest = False
+    try:
+        pkg_data = json.load(open(pkg_json_path, "r", encoding="utf-8"))
+        deps = {}
+        deps.update(pkg_data.get("dependencies") or {})
+        deps.update(pkg_data.get("devDependencies") or {})
+        has_vitest = "vitest" in deps
+    except (OSError, ValueError):
+        pass
+
+    test_files = [
+        os.path.relpath(os.path.join(root, f), pkg_root)
+        for f in files
+        if TS_TEST_RE.search(f) and os.path.isfile(os.path.join(root, f))
+    ]
+    summary = [f"ts:{rel_root}"]
+    if has_tsconfig:
+        print(f"[ts] plan: npx tsc --noEmit (in {rel_root})")
+    if has_vitest and test_files:
+        print(f"[ts] plan: npx vitest run {' '.join(test_files)}")
+        summary.append(f"vitest:{len(test_files)}")
+    if dry_run:
+        return True, summary
+
+    if has_tsconfig:
+        if run_cmd(["npx", "tsc", "--noEmit"], cwd=pkg_root, capture=False).returncode != 0:
+            return False, summary
+    if has_vitest and test_files:
+        if run_cmd(["npx", "vitest", "run"] + test_files, cwd=pkg_root, capture=False).returncode != 0:
+            return False, summary
+    return True, summary
+
+
+def detect_script_kind(abs_path):
+    if abs_path.endswith(".sh"):
+        try:
+            first = open(abs_path, "r", encoding="utf-8", errors="ignore").readline()
+        except OSError:
+            return "bash"
+        return "zsh" if "zsh" in first else "bash"
+    if abs_path.endswith(".py"):
+        return "python"
+    try:
+        first = open(abs_path, "r", encoding="utf-8", errors="ignore").readline()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    if "python" in first:
+        return "python"
+    if "zsh" in first:
+        return "zsh"
+    if "sh" in first or "bash" in first:
+        return "bash"
+    return None
+
+
+def verify_hooks_and_scripts(root, files, dry_run):
+    tests_to_run = []
+    seen_tests = set()
+    syntax_checks = []
+    for rel_f in sorted(files):
+        abs_f = os.path.join(root, rel_f)
+        if not os.path.isfile(abs_f):
+            continue
+        kind = detect_script_kind(abs_f)
+        if kind == "zsh":
+            syntax_checks.append((["zsh", "-n", abs_f], rel_f))
+        elif kind == "bash":
+            syntax_checks.append((["bash", "-n", abs_f], rel_f))
+        elif kind == "python":
+            syntax_checks.append((["python3", "-m", "py_compile", abs_f], rel_f))
+
+        base = os.path.basename(rel_f)
+        stem = os.path.splitext(base)[0]
+        cand_test = os.path.join(root, "hooks", "tests", f"{stem}.test.sh")
+        if os.path.isfile(cand_test) and cand_test not in seen_tests:
+            seen_tests.add(cand_test)
+            tests_to_run.append(cand_test)
+
+    summary = []
+    for _, rel_f in syntax_checks:
+        print(f"[script] syntax check: {rel_f}")
+    if syntax_checks:
+        summary.append(f"syntax:{len(syntax_checks)}")
+    for tp in tests_to_run:
+        rel_t = os.path.relpath(tp, root)
+        print(f"[script] test plan: bash {rel_t}")
+        summary.append(f"test:{rel_t}")
+
+    if dry_run:
+        return True, summary
+
+    for cmd, rel_f in syntax_checks:
+        if run_cmd(cmd, cwd=root, capture=False).returncode != 0:
+            print(f"[script] FAIL syntax: {rel_f}", file=sys.stderr)
+            return False, summary
+    for tp in tests_to_run:
+        rel_t = os.path.relpath(tp, root)
+        print(f"[script] running: bash {rel_t}")
+        if run_cmd(["bash", tp], cwd=root, capture=False).returncode != 0:
+            return False, summary
+    return True, summary
+
+
+def write_marker(git_dir, head_sha, base_short, tested_summary, redteam):
+    ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    content = "\n".join(
+        [
+            f"sha={head_sha}",
+            "tool=presubmit-verify",
+            "version=1",
+            f"timestamp={ts}",
+            f"base={base_short}",
+            f"tested={tested_summary}",
+            f"redteam={redteam}",
+        ]
+    ) + "\n"
+    target = os.path.join(git_dir, "presubmit-ok")
+    fd, tmp_path = tempfile.mkstemp(prefix=".presubmit-ok.", dir=git_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, target)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    return target
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Verify changed code and reverse deps, then write presubmit-ok.")
+    parser.add_argument("--base", help="Base git ref (default: auto origin/main -> main -> origin/master -> master -> HEAD~1)")
+    parser.add_argument("--redteam", help="Weakest assumption / edge case checked (required unless --dry-run)")
+    parser.add_argument("--dry-run", action="store_true", help="Print plan without running tests or writing marker")
+    parser.add_argument("--race", action="store_true", help="Pass -race to go test")
+    parser.add_argument("--allow-dirty", action="store_true", help="Allow uncommitted tracked changes")
+    args = parser.parse_args()
+
+    try:
+        root, git_dir, head_sha = git_info(os.getcwd())
+    except Exception as e:
+        print(f"presubmit-verify: not in a git repository: {e}", file=sys.stderr)
+        return 1
+
+    redteam_clean = ""
+    if not args.dry_run:
+        redteam_clean, err = validate_redteam(args.redteam)
+        if err:
+            print(f"presubmit-verify: {err}", file=sys.stderr)
+            return 1
+        if not args.allow_dirty:
+            dirty = run_cmd(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root).stdout.strip()
+            if dirty:
+                print(
+                    "presubmit-verify: uncommitted tracked changes present; commit them first or pass --allow-dirty:\n"
+                    + dirty,
+                    file=sys.stderr,
+                )
+                return 1
+
+    base_ref, merge_base = resolve_base(root, args.base)
+    if not merge_base:
+        print("presubmit-verify: could not resolve base ref; pass --base <ref>", file=sys.stderr)
+        return 1
+    base_short = merge_base[:10]
+    diff_spec = [f"{merge_base}..HEAD"]
+    changed = [
+        line.strip()
+        for line in run_cmd(["git", "diff", "--name-only", f"{merge_base}..HEAD"], cwd=root).stdout.splitlines()
+        if line.strip()
+    ]
+    if not changed and args.dry_run:
+        diff_spec = ["HEAD"]
+        changed = [
+            line.strip()
+            for line in run_cmd(["git", "diff", "--name-only", "HEAD"], cwd=root).stdout.splitlines()
+            if line.strip()
+        ]
+    print(f"[presubmit-verify] base={base_ref} ({base_short}) head={head_sha[:10]} changed={len(changed)} files")
+
+    go_groups = {}
+    ts_groups = {}
+    script_files = []
+
+    for rel_f in changed:
+        abs_f = os.path.join(root, rel_f)
+        if rel_f.endswith(".go"):
+            mod_root = find_nearest_file(os.path.dirname(abs_f), root, "go.mod")
+            if mod_root:
+                go_groups.setdefault(mod_root, []).append(rel_f)
+        elif rel_f.endswith((".ts", ".tsx")):
+            pkg_root = find_nearest_file(os.path.dirname(abs_f), root, "package.json")
+            if pkg_root:
+                ts_groups.setdefault(pkg_root, []).append(rel_f)
+        elif (
+            (rel_f.startswith("hooks/") and (rel_f.endswith(".sh") or rel_f.endswith(".py")) and not rel_f.startswith("hooks/tests/"))
+            or rel_f.startswith("bin/")
+        ):
+            script_files.append(rel_f)
+
+    if not go_groups and not ts_groups and not script_files:
+        print("[presubmit-verify] mode=non-code (no Go/TS/hook/bin changes)")
+        if not args.dry_run:
+            target = write_marker(git_dir, head_sha, base_short, "mode=non-code", redteam_clean)
+            print(f"[presubmit-verify] PASS -> wrote {target}")
+        return 0
+
+    all_summaries = []
+    for mod_root in sorted(go_groups):
+        ok, items = verify_go_module(root, mod_root, go_groups[mod_root], diff_spec, args.dry_run, args.race)
+        all_summaries.extend(items)
+        if not ok:
+            print("presubmit-verify: FAIL (Go verification failed; presubmit-ok not written)", file=sys.stderr)
+            return 1
+
+    for pkg_root in sorted(ts_groups):
+        ok, items = verify_ts_package(root, pkg_root, ts_groups[pkg_root], args.dry_run)
+        all_summaries.extend(items)
+        if not ok:
+            print("presubmit-verify: FAIL (TypeScript verification failed; presubmit-ok not written)", file=sys.stderr)
+            return 1
+
+    if script_files:
+        ok, items = verify_hooks_and_scripts(root, script_files, args.dry_run)
+        all_summaries.extend(items)
+        if not ok:
+            print("presubmit-verify: FAIL (script/hook verification failed; presubmit-ok not written)", file=sys.stderr)
+            return 1
+
+    tested_str = ",".join(all_summaries) if all_summaries else "compile-only"
+    if args.dry_run:
+        print(f"[presubmit-verify] DRY-RUN OK ({tested_str})")
+        return 0
+
+    target = write_marker(git_dir, head_sha, base_short, tested_str, redteam_clean)
+    print(f"[presubmit-verify] PASS ({tested_str}) -> wrote {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
