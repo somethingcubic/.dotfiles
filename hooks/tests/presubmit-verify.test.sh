@@ -275,12 +275,21 @@ fi
 cat > "$REPO/pkg/core/impact.go" <<'EOF'
 package core
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+)
 
 var ErrBoom = errors.New("boom")
 
 func Update(p *string, store interface{ GetActiveFoo(string) string }) error {
 	*p = store.GetActiveFoo("k")
+	var v struct{ Email string }
+	_ = json.NewDecoder(strings.NewReader("{}")).Decode(&v)
+	if strings.EqualFold(*p, v.Email) {
+		return nil
+	}
 	if *p == "" {
 		return ErrBoom
 	}
@@ -296,5 +305,6 @@ EOF
 assert_contains "impact detects new error sentinel" "[impact] new error sentinels (ErrBoom)" "$TMP/case6.log"
 assert_contains "impact detects pointer mutation" "[impact] pointer/receiver mutations (*p)" "$TMP/case6.log"
 assert_contains "impact detects lookup call" "[impact] newly added lookup/query calls (GetActiveFoo)" "$TMP/case6.log"
+assert_contains "impact detects upstream boundary checks" "[impact] upstream boundary / equality checks (json.NewDecoder, strings.EqualFold)" "$TMP/case6.log"
 
 exit $FAIL

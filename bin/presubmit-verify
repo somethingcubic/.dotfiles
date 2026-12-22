@@ -63,6 +63,9 @@ PTR_MUTATION_RE = re.compile(
 NEW_LOOKUP_CALL_RE = re.compile(
     r"\.\s*((?:Get|Find|Load|Fetch|Query|List|Select)[A-Z]\w*)\s*\("
 )
+UPSTREAM_BOUNDARY_RE = re.compile(
+    r"\b(strings\.EqualFold|json\.NewDecoder|json\.Unmarshal|http\.Get|http\.Post)\s*\(|\.(Do)\s*\("
+)
 
 
 def run_cmd(cmd, cwd=None, capture=True, check=False):
@@ -261,8 +264,9 @@ def collect_go_impact_signals(root, diff_spec, non_test_files):
     new_errors = set()
     mutations = set()
     lookup_calls = set()
+    upstream_checks = set()
     if not non_test_files:
-        return new_errors, mutations, lookup_calls
+        return new_errors, mutations, lookup_calls, upstream_checks
     cmd = ["git", "diff", "-w", "-U0"] + diff_spec + ["--"] + sorted(non_test_files)
     diff_out = run_cmd(cmd, cwd=root).stdout
     for line in diff_out.splitlines():
@@ -286,10 +290,12 @@ def collect_go_impact_signals(root, diff_spec, non_test_files):
                 mutations.add(f"{pm.group(2)}.{pm.group(3)}")
         for lm in NEW_LOOKUP_CALL_RE.finditer(code):
             lookup_calls.add(lm.group(1))
-    return new_errors, mutations, lookup_calls
+        for um in UPSTREAM_BOUNDARY_RE.finditer(code):
+            upstream_checks.add(um.group(1) or um.group(2))
+    return new_errors, mutations, lookup_calls, upstream_checks
 
 
-def print_impact_signals(new_errors, mutations, lookup_calls):
+def print_impact_signals(new_errors, mutations, lookup_calls, upstream_checks):
     if new_errors:
         items = ", ".join(sorted(new_errors)[:12])
         more = "..." if len(new_errors) > 12 else ""
@@ -310,6 +316,13 @@ def print_impact_signals(new_errors, mutations, lookup_calls):
         print(
             f"[impact] newly added lookup/query calls ({items}{more}): "
             "inspect implementation and SQL WHERE filters (e.g. status='active') for full-enum coverage"
+        )
+    if upstream_checks:
+        items = ", ".join(sorted(upstream_checks)[:12])
+        more = "..." if len(upstream_checks) > 12 else ""
+        print(
+            f"[impact] upstream boundary / equality checks ({items}{more}): "
+            "read upstream impl, verify HTTP StatusCode & non-empty fields, and guard against empty==empty (NULL) matches"
         )
 
 
@@ -436,8 +449,8 @@ def verify_go_module(root, mod_root, mod_files, diff_spec, dry_run, use_race):
             f"[go] changed symbols: {len(all_syms)} total, {len(exported_syms)} exported"
             + (f" ({', '.join(sorted(exported_syms)[:12])}{'...' if len(exported_syms) > 12 else ''})" if exported_syms else "")
         )
-        new_errors, mutations, lookup_calls = collect_go_impact_signals(root, diff_spec, changed_non_test)
-        print_impact_signals(new_errors, mutations, lookup_calls)
+        new_errors, mutations, lookup_calls, upstream_checks = collect_go_impact_signals(root, diff_spec, changed_non_test)
+        print_impact_signals(new_errors, mutations, lookup_calls, upstream_checks)
 
     changed_import_paths = {p["import_path"] for p in changed_pkgs.values()}
     imp_path_to_exp_syms = {
