@@ -59,7 +59,6 @@ AdaL, Amp, Antigravity, Augment, Claude Code, Cline, CodeBuddy, Codex, Command C
 | **[duoduo](./DUODUO.md)** | Cross-review PRs with Opus + Codex |
 | **chrome-devtools-mcp-fix** | Fix chrome-devtools MCP connection issues |
 | **chrome-devtools-mock** | Mock frontend API data via Chrome DevTools |
-| **droid-bin-mod** | Modify droid binary to disable output truncation |
 | **find-skills** | Discover and install agent skills |
 | **frontend-design** | Create production-grade frontend interfaces |
 | **react** | React component development guide |

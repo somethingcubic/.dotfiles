@@ -43,7 +43,7 @@ git ls-files --others --exclude-standard
 
 ## 4. 并行派出两路 `[独立验证]` 子 Agent
 
-两路均用全新只读上下文（`workspace: inherit`），不带实现方辩解上下文；涉及鉴权、并发、迁移或跨表写入时，优先按 `antigravity-bridge.md` 走异构模型复核。
+两路均用全新只读上下文（不带实现方辩解上下文），按 `AGENTS.md`「子 agent 选模型」显式指定 `model` 与 `effort`；涉及鉴权、并发、迁移或跨表写入时，按 `pre-submit-review` 走异构模型或 `handoff-to-codex` 独立终审。
 
 - **Standards 子 agent 提示要点**：传入 diff 命令、commit 列表、第 2 节规范列表与第 3 节异味基线。要求逐条输出 `file:line`、问题类别（`硬红线/规范违反` 区分于 `异味判断`）、触发条件与最小改法。
 - **Spec 子 agent 提示要点**：传入 diff 命令、commit 列表与 Spec 原文。要求逐条核对：(a) 漏实现或只做一半的项；(b) Spec 未要求的越界改动；(c) 表面实现但行为不符的项，每条引用 Spec 原句 + `file:line`。
@@ -59,7 +59,7 @@ git ls-files --others --exclude-standard
 ## Spec
 - [缺失/越界/不符] `file:line` — 对照 Spec 原句 — 偏差说明
 
-## 摘要
+## 结论
 - Standards：N 项（最重：...）
 - Spec：M 项（最重：...）
 ```
