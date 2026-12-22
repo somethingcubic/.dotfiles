@@ -9,7 +9,7 @@ description: >-
 
 # Pipeline Debug Protocol
 
-**用途**：事故/性能排查前的**纪律 skill**。不提供具体排查步骤（那是 refresh-diagnose 等场景 skill 的职责），而是强制执行**事实优先**的调查方法论。
+**用途**：事故/性能排查前的**纪律 skill**。不提供具体排查步骤，而是强制执行**事实优先**的调查方法论。
 
 基于 2026-04-22 YT video_detail 积压事故的 10+ 轮错误推断教训沉淀。
 
