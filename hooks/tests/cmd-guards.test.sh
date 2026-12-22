@@ -115,7 +115,11 @@ git -c init.defaultBranch=main init -q "$M"
 (cd "$M" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git worktree add -q -b wtfeat "$W")
 (cd "$W" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m wt)
 mgit=$(cd "$M" && git rev-parse --absolute-git-dir); wgit=$(cd "$W" && git rev-parse --absolute-git-dir)
-mark() { (cd "$1" && git rev-parse HEAD) > "$2/presubmit-ok"; }
+mark() {
+  local sha
+  sha=$(cd "$1" && git rev-parse HEAD)
+  printf 'sha=%s\ntool=presubmit-verify\nversion=1\nredteam=checked edge cases and caller tests\n' "$sha" > "$2/presubmit-ok"
+}
 pcheck() { # name expected(deny|allow) hook_process_cwd json_cwd command
   local json out got
   json=$(jq -cn --arg c "$5" --arg d "$4" '{tool_input:{command:$c}} + (if $d == "" then {} else {cwd:$d} end)')
@@ -131,5 +135,29 @@ rm -f "$wgit/presubmit-ok"; mark "$M" "$mgit"
 pcheck "主 checkout 已审、worktree 未审：worktree 会话 push 拦"   deny  "$M" "$W" 'git push origin wtfeat'
 pcheck "worktree 会话 cd 到已审的主 checkout 再 push"            allow "$M" "$W" "cd \"$M\" && git push"
 pcheck ".cwd 不存在时退回进程 cwd（已审的主 checkout）"           allow "$M" "$tmp/nope" 'git push origin wtfeat'
+
+# Guard 3a：拦截手动写入 presubmit-ok；放行只读、commit message、presubmit-verify、PRESUBMIT_SKIP
+check "G3a 重定向写 presubmit-ok"                deny  'git rev-parse HEAD > .git/presubmit-ok'
+check "G3a 带命令替换路径重定向写 presubmit-ok"  deny  'git rev-parse HEAD > "$(git rev-parse --git-dir)/presubmit-ok"'
+check "G3a tee 写 presubmit-ok"                  deny  'git rev-parse HEAD | tee .git/presubmit-ok'
+check "G3a cp 写 presubmit-ok"                   deny  'cp /tmp/x .git/presubmit-ok'
+check "G3a python3 写 presubmit-ok"              deny  'python3 -c "open(\".git/presubmit-ok\",\"w\").write(\"x\")"'
+check "G3a sed -i 改 presubmit-ok"               deny  'sed -i "" "s/a/b/" .git/presubmit-ok'
+check "G3a cat 只读 presubmit-ok"                allow 'cat .git/presubmit-ok'
+check "G3a grep 只读 presubmit-ok"               allow 'grep -n presubmit-ok hooks/cmd-guards.sh 2>/dev/null'
+check "G3a git commit message 提及 presubmit-ok" allow 'git commit -m "fix presubmit-ok guard"'
+check "G3a presubmit-verify 参数提及 presubmit-ok" allow '~/.dotfiles/bin/presubmit-verify --redteam "checked presubmit-ok marker"'
+check "G3a PRESUBMIT_SKIP 前缀放行"              allow 'PRESUBMIT_SKIP=1 git rev-parse HEAD > .git/presubmit-ok'
+
+# Guard 3b：结构化 marker 缺字段 / 旧裸 SHA 拦
+(cd "$W" && git rev-parse HEAD) > "$wgit/presubmit-ok"
+pcheck "G3b 旧裸 SHA marker 被拦"                deny  "$M" "$W" 'git push origin wtfeat'
+sha_w=$(cd "$W" && git rev-parse HEAD)
+printf 'sha=%s\ntool=presubmit-verify\n' "$sha_w" > "$wgit/presubmit-ok"
+pcheck "G3b 缺 redteam= 被拦"                    deny  "$M" "$W" 'git push origin wtfeat'
+printf 'sha=%s\ntool=manual\nredteam=checked everything carefully\n' "$sha_w" > "$wgit/presubmit-ok"
+pcheck "G3b 错误 tool= 被拦"                     deny  "$M" "$W" 'git push origin wtfeat'
+printf 'sha=%s\ntool=presubmit-verify\nredteam=checked caller contract ok\n' "$sha_w" > "$wgit/presubmit-ok"
+pcheck "G3b 合法结构化 marker 放行"              allow "$M" "$W" 'git push origin wtfeat'
 
 exit $fail

@@ -82,7 +82,21 @@ for span in ${(f)TMUX_KILL_SPANS}; do
   fi
 done
 
-# ── Guard 3: pre-submit-review marker gate on push / PR create ──
+# ── Guard 3a: block manual writes to presubmit-ok (must be written by bin/presubmit-verify) ──
+if printf '%s\n' "$COMMAND" | grep -qF 'presubmit-ok' \
+   && ! printf '%s\n' "$COMMAND" | grep -qE '^[[:space:]]*PRESUBMIT_SKIP=1[[:space:]]'; then
+  G3A_SEGS=$(printf '%s\n' "${COMMAND//$'\\\n'/ }" | sed -E 's/(\|\||&&|[;|])/\n/g')
+  for seg in ${(f)G3A_SEGS}; do
+    printf '%s\n' "$seg" | grep -qF 'presubmit-ok' || continue
+    printf '%s\n' "$seg" | grep -qE '(^|[[:space:]/])presubmit-verify([[:space:]]|$)|^[[:space:]]*git[[:space:]]+(commit|tag)\b|^[[:space:]]*gh[[:space:]]+pr[[:space:]]+(create|edit|comment)\b' && continue
+    if printf '%s\n' "$seg" | grep -qE ">>?[[:space:]]*\"[^\"]*presubmit-ok|>>?[[:space:]]*'[^']*presubmit-ok|>>?[[:space:]]*[^[:space:];&|<>'\"]*presubmit-ok" \
+       || printf '%s\n' "$seg" | grep -qE "(^|[[:space:](\`])(tee|cp|mv|touch|install|dd|python[0-9.]*|node|ruby)([[:space:]]|$)|(^|[[:space:](\`])(sed|perl)[[:space:]]+-[[:alnum:]]*i"; then
+      deny "❌ 禁止手动写入 presubmit-ok（防止跳过验证直接盖章）。请改为运行: ~/.dotfiles/bin/presubmit-verify --redteam \"<最弱假设与边界>\"，测试与依赖检查全过后会自动写入。紧急绕过需用户授权: 命令以 PRESUBMIT_SKIP=1 前缀开头。"
+    fi
+  done
+fi
+
+# ── Guard 3b: pre-submit-review structured marker gate on push / PR create ──
 if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+push\b|gh[[:space:]]+pr[[:space:]]+create\b)'; then
   # escape hatch must be a command PREFIX (env assignment), not a substring anywhere
   printf '%s\n' "$COMMAND" | grep -qE '^[[:space:]]*PRESUBMIT_SKIP=1[[:space:]]' && exit 0
@@ -113,8 +127,11 @@ if printf '%s\n' "$COMMAND" | grep -qE '(^|[;&|[:space:]])(git([[:space:]]+-[^[:
     HEAD_SHA=$(cd "$d" 2>/dev/null && git rev-parse HEAD 2>/dev/null)
     [ -z "$HEAD_SHA" ] && continue
     MARKER=$(cd "$d" 2>/dev/null && cd "$GITDIR" 2>/dev/null && pwd)/presubmit-ok
-    if [ ! -f "$MARKER" ] || [ "$(cat "$MARKER" 2>/dev/null)" != "$HEAD_SHA" ]; then
-      deny "❌ push/PR 前必跑 pre-submit-review skill（完成后 git rev-parse HEAD 写入 .git/presubmit-ok）。marker 缺失或与 HEAD 不一致。紧急绕过需用户授权: 命令以 PRESUBMIT_SKIP=1 前缀开头。"
+    if [ ! -f "$MARKER" ] \
+       || ! grep -qxF "sha=$HEAD_SHA" "$MARKER" 2>/dev/null \
+       || ! grep -qxF "tool=presubmit-verify" "$MARKER" 2>/dev/null \
+       || ! grep -qE "^redteam=.+" "$MARKER" 2>/dev/null; then
+      deny "❌ push/PR 前必跑 ~/.dotfiles/bin/presubmit-verify --redteam \"<最弱假设与边界>\"（需包含匹配当前 HEAD 的 sha=、tool=presubmit-verify 与非空 redteam=）。紧急绕过需用户授权: 命令以 PRESUBMIT_SKIP=1 前缀开头。"
     fi
   done
 fi
