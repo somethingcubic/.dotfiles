@@ -1,111 +1,85 @@
 ---
 name: db-boundary
-description: "涉及多 RDS / 多逻辑库 / DB handle 路由 / migration cutover / RDS isolation / read replica split 的 spec、实现或 PR review 时必须先读。包含 Writer Matrix、mixed-domain dual-handle、reject-mode sqlmock test、rehearsal traffic matrix 的硬性红线。"
+description: 涉及多 RDS、多逻辑库、DB handle 路由、migration cutover、RDS isolation 或 read replica split 的 spec、实现与 PR review 前必读。包含 Writer Matrix、mixed-domain dual-handle、reject-mode sqlmock test、rehearsal traffic matrix 四条硬红线，并与 pre-submit-review §5.5 SQL 门禁联动。
 ---
 
 # DB Boundary Discipline
 
-> 适用任何涉及多 RDS / 多 logical database / handle 路由的项目（如 RDS isolation, multi-tenant sharding, read replica split）。源自 2026-05-24 ordo RDS isolation cutover 事故。
+> 适用所有涉及多 RDS / 多逻辑库 / handle 路由的改动（RDS isolation、分库分表、读写分离）。源自 2026-05-24 多库割接跨 handle 写入事故。
 
 ## 核心原则
 
-**DB boundary 是 table-family ownership，不是 cmd/service/variable 名字。**
+**DB boundary 是 table-family ownership，不是 cmd、service 或变量名。**
 
-每张 SQL 表归属一个 domain。每个写入该表的 SQL（无论上下文、调用栈、变量名）必须用该 domain 对应的 DB handle。Service 名叫 "DataCenterFoo" 不代表它写的所有表都属 DataCenter domain。
+每张 SQL 表归属唯一 domain。写入该表的每条 SQL（无论调用栈、服务名或变量名）必须走对应 domain 的 DB handle。
 
-## 红线（migration / isolation 场景零容忍）
+## 四条红线（migration / isolation 场景零容忍）
 
-### 1. Writer Matrix 是 spec 第一交付物（不是后补 audit）
+### 1. Writer Matrix 是 spec 第一交付物
 
-任何 DB boundary split（CoreDB/RuntimeDB / Master/Replica / Tenant shard），**必须先**产出 writer matrix 文档：
+任何库边界拆分或读写分离，动手前必须先产出 Writer Matrix：
 
-```
+```markdown
 | Table | Domain | Writer (cmd/service:file:line) | Handle Used | Expected | Status |
 ```
 
-- 行覆盖：所有 INSERT/UPDATE/DELETE/UPSERT/REPLACE 写入点（grep 全部）
-- 列必须有 file:line 锚点（dead anchor 算未验证）
-- 必须列出每个 supervisor program 上跑的所有 writer
-- 标 prod-only program vs 测试环境覆盖
+- 覆盖所有 `INSERT` / `UPDATE` / `DELETE` / `UPSERT` / `REPLACE` 写入点（全仓 grep）。
+- 每行带已验证的 `file:line` 锚点（死锚点算未验证）。
+- 列出每个进程/worker 上跑的全部 writer，明确标出仅生产运行的任务（prod-only）与测试环境覆盖情况。
 
-**禁止跳过**这步直接动代码——历史教训：没 writer matrix 的 routing PR 90% 漏 cross-handle case。
+### 2. Mixed-domain service 必须 dual-handle
 
-### 2. Mixed-domain service 必须 dual-handle + reject-mode test
+同时写两个 domain 表的 service（例如同时写业务主表与异步运行时/队列表）：
 
-任何 service 同时写两个 domain 的 table（如同时写 `ordo_creators` 和 `ordo_creator_refreshes`）：
+**禁止**：单 `*sql.DB` handle 混写两类表。
 
-**禁止**：
-```go
-type FooService struct { db *sql.DB }  // 单 handle 混用 = 红线
-func NewFooService(db *sql.DB) *FooService  // review hard gate 直接 reject
-```
-
-**必须**：
-```go
-type FooService struct {
-    coreDB    *sql.DB  // for ordo_creators / owner fields
-    runtimeDB *sql.DB  // for refresh/sync/derive runtime tables
-}
-```
-
-**或**：refactor service 只写一个 domain，跨域通过 event/outbox。
+**必须**：构造函数显式接收独立 handle（如 `primaryDB *sql.DB`、`runtimeDB *sql.DB`），或拆成单 domain service 并通过事件/outbox 跨域。
 
 ### 3. Reject-mode sqlmock test
 
-mixed-domain service 必有 two-handle test，**显式拒绝**错向写入：
+mixed-domain service 必须具备双 handle 单测，错向写入时测试直接失败：
 
 ```go
-func TestFooService_HandleRouting(t *testing.T) {
-    coreDB, coreMock := sqlmock.New()
+func TestService_HandleRouting(t *testing.T) {
+    primaryDB, primaryMock := sqlmock.New()
     runtimeDB, runtimeMock := sqlmock.New()
 
-    // 正向期望
-    coreMock.ExpectExec("UPDATE `ordo_creators`").WillReturnResult(...)
-    runtimeMock.ExpectExec("INSERT INTO `ordo_creator_embedding_queue`").WillReturnResult(...)
+    primaryMock.ExpectExec("UPDATE `domain_a_table`").WillReturnResult(...)
+    runtimeMock.ExpectExec("INSERT INTO `domain_b_queue`").WillReturnResult(...)
 
-    // 反向 reject — 如果 SQL 走错 handle, mock unmet → test FAIL
-    // 不需要显式 reject，ExpectationsWereMet() 严格匹配 = 反向自动拒绝
-    
-    svc := NewFooService(coreDB, runtimeDB)
+    // ExpectExec 严格校验：SQL 走错 handle 时 ExpectationsWereMet() 直接 FAIL
+    svc := NewService(primaryDB, runtimeDB)
     svc.DoWork(...)
-    
-    require.NoError(t, coreMock.ExpectationsWereMet())
+
+    require.NoError(t, primaryMock.ExpectationsWereMet())
     require.NoError(t, runtimeMock.ExpectationsWereMet())
 }
 ```
 
-PR 评审 hard gate：mixed-domain service 无此类 test → reject。
+无此类双 handle 错向拒绝单测，PR review 直接 reject。
 
-### 4. Rehearsal traffic matrix（不是单 platform sample）
+### 4. Rehearsal traffic matrix
 
-Migration cutover rehearsal Phase F **必须**覆盖每 writer class：
+割接演练必须覆盖每类 writer，不以单样本或空跑代替：
+- 每类主入口流量至少 1 条真实路径；
+- 每个独立定时/批量 writer 至少执行 1 次；
+- 每个异步步骤至少完整跑到终态。
 
-- 每个支持的 platform 至少 1 个 admission traffic
-- 每个 standalone batch writer 至少 1 个 invocation（如 twitch-vod-backfill / 类似 cron）
-- 每个 DAG step 至少 1 个 cycle 到 terminal
+测试环境无法覆盖的 prod-only writer 必须显式列出，并标注「演练未覆盖，依赖架构与代码审查兜底」。
 
-**显式**列出 test 环境不跑的 prod-only writer，标记 "rehearsal 不覆盖，依赖 architectural review 保障"。
+## PR Review 门禁（联动 `pre-submit-review` §5.5）
 
-简化 rehearsal（如"不启 traffic 直接 sample"）= rehearsal 失去 commit gate 验证意义。
+涉及多 DB handle、跨表写入或迁移的 PR，合并前逐项核查：
 
-## PR review checklist 应用
+- [ ] Writer Matrix 已进 spec 且所有 `file:line` 锚点经 grep 核实
+- [ ] 所有 mixed-domain service 构造函数接收 ≥2 个显式 handle
+- [ ] 内部全部 SQL 均追溯到正确 handle
+- [ ] Reject-mode sqlmock test 覆盖所有 mixed-domain service
+- [ ] Rehearsal traffic matrix 覆盖每类 writer 并显式标出 prod-only 项
+- [ ] 已同步完成 `pre-submit-review` §5.5（MySQL 8 锁序与并发实测、真实 `EXPLAIN`、高频写放大检查、最小字段与隐私边界）及异构模型终审
 
-任何 PR 涉及多 DB handle / migration routing 的，review 前 mechanical 检查：
+任一项未满足，阻止合并。
 
-- [ ] Writer matrix 在 spec 里且 file:line 锚点全 verify？
-- [ ] 所有 mixed-domain service constructor 接收 ≥2 handle？
-- [ ] 内部 SQL grep 每条都 trace 到正确 handle？
-- [ ] Reject-mode sqlmock test 覆盖所有 mixed-domain service？
-- [ ] Rehearsal traffic matrix 覆盖每 writer class？
+## 历史教训锚点
 
-任一未满足 = block merge。
-
-## 教训锚点
-
-**2026-05-24 ordo RDS isolation cutover incident**：
-- PR-1 Core/Runtime split 只 swap service 注入的 db handle，未确保 service 内部 SQL 跟 handle domain 一致
-- 5 个 service（derived-worker tags/metrics/cost / image-transfer-worker / VideoDetailService / refresh-temporal-worker / twitch-vod-backfill / twitch-sullygnome-sync）在 dc_primary 下 cross-handle 写错地方
-- Code review (跨文件 grep miss) / 单元 test (单 handle mock 不区分 domain) / Phase 0.6 rehearsal (Phase F 无 traffic 没 exercise DAG) **三道防线全部漏过**
-- Cutover Step 8 第一次真 traffic 才暴露：Core embedding_queue 漏 11 行 + 957 UPSERT / image_jobs 2428 失败 (Error 1146 table doesn't exist)
-- S5-light rollback 干净退出，6 行 DC orphan，业务零损失
-- Lesson reframe：DB boundary 不是 service 名字、不是 cmd 名字、不是变量名 — 是 **table-family ownership**
+2026-05-24 多 RDS 隔离割接事故：PR 只替换了 service 注入的 handle，未核对内部全部 SQL 的表归属，5 个 mixed-domain service 跨 handle 写错库；单 handle mock 单测和无真实流量的演练全部漏过，割接放量后才触发 `Error 1146 table doesn't exist`。结论：按表家族归属建 Writer Matrix + 双 handle 严格 mock，才挡得住跨库错写。

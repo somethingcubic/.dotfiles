@@ -174,9 +174,8 @@ grep -rn "INSERT INTO <table>" ordo-backend/ --include="*.go"
 
 ## 和其他 skill 的关系
 
-- `refresh-diagnose`：场景 skill。Phase 0 会引用本 protocol
-- 排查结论要进 PR / spec 前，交给 Codex App 独立审查
-- `superpowers:systematic-debugging`：更通用的 debug 方法论；本 skill 是它在 Ordo AI pipeline 场景的特化版
+- `debugging-discipline`：通用 debug / RCA 方法论（含多假说证伪、同仓对照 diff、反向溯源与跨机观测）；本 skill 是它在 Ordo 后端 pipeline 积压/吞吐场景的特化版
+- 排查结论要进 PR / spec 前，交给异构模型或 Codex App 独立审查（见 `handoff-to-codex`）
 
 ## 教训引用
 
