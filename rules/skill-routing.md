@@ -4,6 +4,7 @@
 
 - 实现前技术选型、方案可行性 → `/think-research`；我给的开放调研目标（一个想法、一个问题）先走 `research-flow`，其中技术选型类的查法再用 `/think-research`；连续失败 2 次、卡住、跑偏 → `/think-unstuck`
 - 新需求或大改动的顺序：主会话实现 → `/simplify` → `verify` → `pre-submit-review` → push；需要 Codex 独立复核或测试环境 UI 点测时走 `handoff-to-codex`（写 `HANDOFF.md` → `codex_app.py` → 读 `VERDICT.md`）
+- 合并/部署他人或 AI（如 Otto）提交的 PR 前检查 → `pr-deploy-gate`（按 5 条正向标准分流审查，实际执行部署走仓库 `deploy` skill）
 - 踩坑复盘、沉淀全局记忆 → `/postmortem`
 
 ## 跨 agent 兼容
