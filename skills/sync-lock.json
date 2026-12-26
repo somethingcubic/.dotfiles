@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "generatedAt": "2026-12-25T04:18:01.027Z",
+  "generatedAt": "2026-12-26T04:16:18.315Z",
   "sources": [
     {
       "name": "agent-browser",
@@ -8,7 +8,7 @@
       "ref": "main",
       "source": "skills/agent-browser",
       "target": "skills/agent-browser",
-      "commit": "335ab46ba904ae5f899f7024edbcd93d2464e705"
+      "commit": "e461e8e92fc8b90d1952259f52b0351045ee6594"
     },
     {
       "name": "find-skills",
@@ -40,7 +40,7 @@
       "ref": "main",
       "source": "skills/shadcn",
       "target": "skills/shadcn-ui",
-      "commit": "3f0c4acdb926c227e3d39f500802815f8de261c3"
+      "commit": "7d685c2bd1f478c9227ccf762c5724d98d15bbcd"
     },
     {
       "name": "frontend-design",
