@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "generatedAt": "2026-12-28T04:23:48.148Z",
+  "generatedAt": "2026-12-29T05:39:47.577Z",
   "sources": [
     {
       "name": "agent-browser",
@@ -16,7 +16,7 @@
       "ref": "main",
       "source": "skills/find-skills",
       "target": "skills/find-skills",
-      "commit": "cf40f6eb937e8ec9212250622e95d59b276f6802"
+      "commit": "f58cf8a2efce7e17020659d6d2b876f7eafcb878"
     },
     {
       "name": "react-best-practices",
@@ -40,7 +40,7 @@
       "ref": "main",
       "source": "skills/shadcn",
       "target": "skills/shadcn-ui",
-      "commit": "7d685c2bd1f478c9227ccf762c5724d98d15bbcd"
+      "commit": "00d00f6a6c64c5854dcfa5be1351d9f00c57383c"
     },
     {
       "name": "frontend-design",
