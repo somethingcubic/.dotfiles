@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "generatedAt": "2026-12-30T04:40:02.135Z",
+  "generatedAt": "2026-12-31T04:46:07.639Z",
   "sources": [
     {
       "name": "agent-browser",
@@ -8,7 +8,7 @@
       "ref": "main",
       "source": "skills/agent-browser",
       "target": "skills/agent-browser",
-      "commit": "e461e8e92fc8b90d1952259f52b0351045ee6594"
+      "commit": "e8d8cd2531f4b945c2d442b23cdadad7f80d3b80"
     },
     {
       "name": "find-skills",
