@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "generatedAt": "2027-01-01T05:00:39.198Z",
+  "generatedAt": "2027-01-02T04:34:52.306Z",
   "sources": [
     {
       "name": "agent-browser",
@@ -40,7 +40,7 @@
       "ref": "main",
       "source": "skills/shadcn",
       "target": "skills/shadcn-ui",
-      "commit": "00d00f6a6c64c5854dcfa5be1351d9f00c57383c"
+      "commit": "9e3d25c63d68a5ea920675164d574a1a7b495029"
     },
     {
       "name": "frontend-design",
